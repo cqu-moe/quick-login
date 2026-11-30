@@ -146,6 +146,62 @@ describe("device authorization", () => {
     expect(apiCalls).toBe(2);
   });
 
+  it.each([false, true])("recovers an offline refresh replay with an ended sid (revoked=%s)", async revoked => {
+    await chrome.storage.local.set({ "quicklogin.tokens": {
+      accessToken: "old-session-access", refreshToken: "old-refresh", expiresAt: Date.now() + 300_000,
+    } });
+    const refreshedWith: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/oauth2/token")) {
+        const refresh = new URLSearchParams(String(init?.body)).get("refresh_token")!;
+        refreshedWith.push(refresh);
+        if (refreshedWith.length === 2 && revoked) return Response.json({ error: "invalid_grant" }, { status: 400 });
+        return Response.json({ access_token: refreshedWith.length === 1 ? "cached-session-access" : "offline-access",
+          refresh_token: refreshedWith.length === 1 ? "rotated-refresh" : "offline-refresh", expires_in: 3600 });
+      }
+      return new Headers(init?.headers).get("authorization") === "Bearer offline-access"
+        ? Response.json({ ok: true }) : Response.json({ code: "AUTH_RECONNECT_REQUIRED" }, { status: 401 });
+    });
+    if (revoked) await expect(authorizedFetch("/probe")).rejects.toMatchObject({ code: "AUTH_RECONNECT_REQUIRED" });
+    else expect((await authorizedFetch("/probe")).status).toBe(200);
+    expect(refreshedWith).toEqual(["old-refresh", "rotated-refresh"]);
+  });
+
+  it("bounds authentication retries and never refreshes a revoked device", async () => {
+    await chrome.storage.local.set({ "quicklogin.tokens": {
+      accessToken: "current-access", refreshToken: "refresh", expiresAt: Date.now() + 300_000,
+    } });
+    vi.mocked(fetch).mockImplementation(async input => String(input).endsWith("/oauth2/token")
+      ? Response.json({ access_token: "still-rejected", refresh_token: "refresh", expires_in: 3600 })
+      : Response.json({ code: "AUTH_RECONNECT_REQUIRED" }, { status: 401 }));
+    expect((await authorizedFetch("/probe")).status).toBe(401);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    vi.mocked(fetch).mockClear().mockResolvedValue(Response.json({ code: "DEVICE_REVOKED" }, { status: 401 }));
+    expect((await authorizedFetch("/probe")).status).toBe(401);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("cannot restore authorization when disconnected during the second forced refresh", async () => {
+    await chrome.storage.local.set({ "quicklogin.tokens": {
+      accessToken: "old-access", refreshToken: "old-refresh", expiresAt: Date.now() + 300_000,
+    } });
+    let refreshes = 0;
+    let release!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (!String(input).endsWith("/oauth2/token")) return Response.json({ code: "AUTH_RECONNECT_REQUIRED" }, { status: 401 });
+      if (++refreshes === 1) return Response.json({ access_token: "cached-access", refresh_token: "rotated-refresh", expires_in: 3600 });
+      return new Promise(resolve => { release = resolve; });
+    });
+    const pending = authorizedFetch("/probe");
+    const rejected = expect(pending).rejects.toMatchObject({ code: "AUTH_RECONNECT_REQUIRED" });
+    await vi.waitFor(() => expect(refreshes).toBe(2));
+    await clearDeviceAuthorization();
+    release(Response.json({ access_token: "late-access", refresh_token: "late-refresh", expires_in: 3600 }));
+    await rejected;
+    expect((await chrome.storage.local.get("quicklogin.tokens"))["quicklogin.tokens"]).toBeFalsy();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
   it("does not replay an old report under a replacement authorization after a delayed 401", async () => {
     const state = await readLocalState();
     await chrome.storage.local.set({ "quicklogin.tokens": {

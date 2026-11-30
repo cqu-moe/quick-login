@@ -12,7 +12,7 @@ const root = process.cwd();
 const output = resolve(process.env.QUICKLOGIN_E2E_OUTPUT || join(root, `.e2e/run-${Date.now()}`));
 if (!output.startsWith(resolve(root, ".e2e") + "/")) throw new Error("E2E output must be a child of .e2e");
 const authPath = process.env.QUICKLOGIN_E2E_AUTH_PATH || join(root, "..", "QUICKLOGIN-03-deps/auth");
-const expectedCommit = process.env.QUICKLOGIN_E2E_AUTH_COMMIT || "41147c934c577f6a10f5bf3d9cb71597c362a07f";
+const expectedCommit = process.env.QUICKLOGIN_E2E_AUTH_COMMIT || "1f823648f20f063b2dc716bbffb9de6b2dca39be";
 await mkdir(dirname(output), { recursive: true });
 await mkdir(output, { mode: 0o700 });
 

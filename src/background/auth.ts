@@ -140,14 +140,15 @@ export async function authorizedFetch(path: string, init: RequestInit = {}, expe
   let tokens = await refreshTokens(generation);
   await assertCurrentAuthorization();
   let response = await send(path, init, tokens.accessToken);
-  if (response.status !== 401) return response;
-
-  const error = await response.clone().json().catch(() => null) as (Partial<ApiError> & {code?:string}) | null;
-  if (error?.error?.code === "DEVICE_REVOKED" || error?.code === "DEVICE_REVOKED") return response;
-  await assertCurrentAuthorization();
-  tokens = await refreshTokens(generation, true);
-  await assertCurrentAuthorization();
-  response = await send(path, init, tokens.accessToken);
+  // Native rotation replay can return a JWT with an ended sid; its new refresh token can renew independently.
+  for (let attempt = 0; response.status === 401 && attempt < 2; attempt++) {
+    const error = await response.clone().json().catch(() => null) as (Partial<ApiError> & {code?:string}) | null;
+    if (error?.error?.code === "DEVICE_REVOKED" || error?.code === "DEVICE_REVOKED") return response;
+    await assertCurrentAuthorization();
+    tokens = await refreshTokens(generation, true);
+    await assertCurrentAuthorization();
+    response = await send(path, init, tokens.accessToken);
+  }
   return response;
 }
 

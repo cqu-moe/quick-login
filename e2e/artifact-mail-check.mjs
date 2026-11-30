@@ -14,7 +14,7 @@ let runtime;
 try {
   runtime = await startPinnedAuth({
     authPath: process.env.QUICKLOGIN_E2E_AUTH_PATH || '../QUICKLOGIN-03-deps/auth',
-    expectedCommit: process.env.QUICKLOGIN_E2E_AUTH_COMMIT || '41147c934c577f6a10f5bf3d9cb71597c362a07f',
+    expectedCommit: process.env.QUICKLOGIN_E2E_AUTH_COMMIT || '1f823648f20f063b2dc716bbffb9de6b2dca39be',
     outputDir: output,
   });
   const response = await fetch(`${runtime.controlOrigin}/identity`, {
