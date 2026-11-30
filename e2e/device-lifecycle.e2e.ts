@@ -21,7 +21,7 @@ test('QUICKLOGIN-03 independent device renewal survives actual Auth website sign
       return { status: response.status, websiteEnded: session === null };
     });
     expect(signedOut).toEqual({ status: 200, websiteEnded: true });
-    expect(await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }))).toEqual({ accepted: true });
+    expect(await popup.evaluate<{ accepted: boolean }>(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }))).toEqual({ accepted: true });
     await until(() => popup.evaluate(async () => {
       const token = (await chrome.storage.local.get('quicklogin.tokens'))['quicklogin.tokens'] as { accessToken: string } | undefined;
       if (!token) return false;
