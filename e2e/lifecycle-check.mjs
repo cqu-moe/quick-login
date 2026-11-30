@@ -21,7 +21,7 @@ async function probe(name, { missingAuth = false, assertionFailure = false, prov
       QUICKLOGIN_E2E_AUTH_PATH: missingAuth ? join(output, "missing-auth-source") :
         process.env.QUICKLOGIN_E2E_AUTH_PATH || resolve("..", "QUICKLOGIN-03-deps", "auth"),
       QUICKLOGIN_E2E_VIEWPORT: process.env.QUICKLOGIN_E2E_VIEWPORT || "desktop",
-      QUICKLOGIN_E2E_AUTH_COMMIT: process.env.QUICKLOGIN_E2E_AUTH_COMMIT || "1f823648f20f063b2dc716bbffb9de6b2dca39be",
+      QUICKLOGIN_E2E_AUTH_COMMIT: process.env.QUICKLOGIN_E2E_AUTH_COMMIT || "a80002a786d27919427b50cbe313ab7d9097078d",
       QUICKLOGIN_E2E_OUTPUT: run,
       QUICKLOGIN_E2E_BREAK_ASSERTION: assertionFailure ? "1" : "",
       QUICKLOGIN_E2E_FAIL_PROVIDER_CLEANUP: providerFailure ? "1" : "",
