@@ -224,17 +224,14 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
       },
     });
 
-    const reserve = createServer();
-    workerPort = await listenLoopback(reserve);
-    await closeServer(reserve);
-
     const requireAuth = createRequire(join(authRoot, "package.json"));
     const { Miniflare, Log, LogLevel } = requireAuth("miniflare");
     if (schoolEnabled) school = await schoolPlatform(authRoot, resolve("e2e/school"));
     const authOptions = {
       name: "quicklogin-consumer-auth",
       host: "127.0.0.1",
-      port: workerPort,
+      // Bind atomically: releasing a reserved port races parallel test rounds.
+      port: 0,
       modules: [{
         type: "ESModule",
         path: join(runtimeDir, schoolEnabled ? "bundle/worker.js" : "bundle/index.js"),
@@ -296,7 +293,7 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
       },
     };
     mf = new Miniflare(school ? school.configure(authOptions) : authOptions);
-    await mf.ready;
+    workerPort = Number((await mf.ready).port);
     db = await mf.getD1Database("DATABASE", school ? "quicklogin-consumer-auth" : undefined);
     if (school) await school.ready(mf, db);
 
