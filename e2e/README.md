@@ -84,6 +84,8 @@ Chromium 桌面扩展 E2E 不代表手机真机、权限弹窗、完整后台生
 
 固定 Auth 的 Turnstile 脚本和邮件解析工具由测试环境直接复用。原生授权窗口经本地 TLS 代理加载验证码替身，只有脚本的精确路径可用；siteverify 仍检查合成密钥与一次性 token，生产 Turnstile 校验保持开启。管理员额度准备完成真实 MFA 和 admin-purpose challenge 后才调用策略接口。
 
+学校 Chrome 等待验证码时读取真实 `/proc` 启动参数，并在本轮宿主内存保留观测；容器空闲休眠不会抹掉已采集证据。收尾继续核对当前进程、profile、容器与 proxy 清理，以及所有已观测浏览器的安全参数。重启后的相同 PID 不覆盖旧观测。
+
 延迟门只持有真实 upstream 响应字节，不修改内容。CDP 断点仅定位实际构建的时间/崩溃边界，不作为通过判据；若无法定位，运行失败。实际 Cookie、journal、原生 worker 停止/重启、页面导航及服务端读回才是断言。框架能力缺口与 QUICKLOGIN-01 一致，继续使用同一受管 headless 浏览器的 CDP；没有另开浏览器或放宽 profile/keychain 限制。
 
 每组清理停止邮件 pump、workerd/容器、服务和 profile，移除独占 SQLite/bundle/TLS/image。原生 egress proxy 必须通过固定 Auth 的 schoolContainerCleanup 合同回收：在每次私有 fixture DO fetch 前登记实际 worker/DO ID，关闭时只收集本轮唯一镜像的业务容器及其精确名称对应的 proxy，校验固定 interceptor 镜像且无挂载后停止/删除，并分别独立查询业务及 proxy 的 absence。runtime 记录 removedContainerIds、removedProxyIds 和 proxyObjectsRemoved；仅业务镜像删除不算完整清理。旧环境 orphan 的“停止保留”不等于删除，不能纳入本轮回收成功计数。`runtime.json` 的 groups 保存逐组源提交、学校浏览器结果及清理证据；collector 要求各组都是同一固定干净源码/构建。完整后台 alarm、撤销/兄弟设备生命周期由 QUICKLOGIN-03 负责；真实大学账号、真实学校、原生权限界面和用户日常安装由独立验收负责。合成学校业务通过不等于真实学校通过。

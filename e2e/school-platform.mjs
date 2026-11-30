@@ -18,6 +18,7 @@ export async function schoolPlatform(authRoot, fixtureDirectory) {
   docker(['build', '--platform', 'linux/amd64', '--build-context', `school-fixture=${fixtureDirectory}`, '--build-arg', `BASE=${base}`, '--build-arg', `RUN_ID=${randomUUID()}`, '-t', image, '-f', '-', '.'], dockerfile);
   let mf, timer, pumping = false;
   const users = new Map(), errors = [], sensitive = new Set(), mailCodes = new Set();
+  const browserLaunches = new Map();
   const outcomes = { fixtureImage: image, deliveries: 0, acceptedDeliveries: 0, containerObjectsRemoved: false, proxyObjectsRemoved: false, imageRemoved: false };
   async function control(userId, path, body) {
     if (!users.has(userId)) users.set(userId, userId.startsWith("quicklogin:") ? userId.split(":")[1] : userId);
@@ -33,7 +34,13 @@ export async function schoolPlatform(authRoot, fixtureDirectory) {
       detail = detail.replace(/https?:\/\/\S+/g, '[endpoint]').replace(/[A-Za-z0-9_-]{20,}/g, '[opaque-redacted]');
       throw new Error(`School fixture transport failed (${response.status}, ${path}): ${detail}`);
     }
-    return response.json();
+    const value = await response.json();
+    if (Array.isArray(value.browserLaunches)) {
+      const observed = browserLaunches.get(userId) ?? new Set();
+      for (const launch of value.browserLaunches) observed.add(JSON.stringify(launch));
+      browserLaunches.set(userId, observed);
+    }
+    return value;
   }
   return {
     sensitive, control, outcomes,
@@ -73,7 +80,10 @@ export async function schoolPlatform(authRoot, fixtureDirectory) {
             const row = await db.prepare("SELECT token FROM cqu_bind_addresses WHERE user_id=? AND status IN ('pending','active')").bind(userId).first();
             if (!row) continue;
             sensitive.add(row.token);
-            for (const message of await control(containerKey, 'mail')) {
+            const messages = await control(containerKey, 'mail');
+            // Observe the live browser before delivering its code; container sleep loses in-memory history.
+            if (messages.length) await control(containerKey, 'control');
+            for (const message of messages) {
               // Keep mail codes available for transport-error redaction only.
               mailCodes.add(message.code);
               const response = await caller.fetch('http://mail/', { method: 'POST', body: JSON.stringify({ ...message, to: `${row.token}@example.test` }) });
@@ -97,7 +107,9 @@ export async function schoolPlatform(authRoot, fixtureDirectory) {
         outcomes.school = [];
         for (const userId of users.keys()) {
           const value = await control(userId, 'control', { hold: false, holdLogin: false, holdMail: false });
-          outcomes.school.push({ preDisposeProfiles: value.profiles, preDisposeChromeProcesses: value.chromeProcesses, browserLaunches: value.browserLaunches });
+          outcomes.school.push({ preDisposeProfiles: value.profiles, preDisposeChromeProcesses: value.chromeProcesses,
+            preDisposeBrowserLaunches: value.browserLaunches,
+            browserLaunches: [...(browserLaunches.get(userId) ?? [])].map(value => JSON.parse(value)) });
         }
       } finally {
         containerCleanup.capture();
