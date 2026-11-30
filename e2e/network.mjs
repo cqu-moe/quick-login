@@ -10,7 +10,7 @@ import { closeServer, listenLoopback } from "./lifecycle.mjs";
 
 const execute = promisify(execFile);
 
-export async function createAuthTls({ outputDir, workerPort, schoolRequest, responseGate, protect, tokenUnavailable }) {
+export async function createAuthTls({ outputDir, workerPort, schoolRequest, responseGate, protect, tokenUnavailable, turnstileFixtureScript }) {
   const directory = join(outputDir, "tls");
   await mkdir(directory, { recursive: true });
   const key = join(directory, "auth-key.pem");
@@ -21,7 +21,7 @@ export async function createAuthTls({ outputDir, workerPort, schoolRequest, resp
       "req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-keyout", key, "-out", certificate, "-days", "1",
       "-subj", "/CN=auth.cqu.moe",
-      "-addext", "subjectAltName=DNS:auth.cqu.moe,DNS:sso.cqu.edu.cn",
+      "-addext", "subjectAltName=DNS:auth.cqu.moe,DNS:sso.cqu.edu.cn,DNS:challenges.cloudflare.com",
     ]);
     const certPem = await readFile(certificate, "utf8");
     const spki = createPublicKey(certPem).export({ type: "spki", format: "der" });
@@ -32,6 +32,14 @@ export async function createAuthTls({ outputDir, workerPort, schoolRequest, resp
     const observations = [];
     let successfulTokenExchanges = 0;
     tls = createHttpsServer({ key: keyPem, cert: certPem }, async (fromClient, toClient) => {
+      // Native identity windows fetch through this local proxy before CDP can attach.
+      if (fromClient.headers.host === "challenges.cloudflare.com") {
+        fromClient.resume();
+        if (fromClient.method === "GET" && new URL(fromClient.url, "https://challenges.cloudflare.com").pathname === "/turnstile/v0/api.js") {
+          toClient.writeHead(200, { "content-type": "application/javascript; charset=utf-8" }).end(turnstileFixtureScript);
+        } else toClient.writeHead(403).end("Unexpected Turnstile fixture path");
+        return;
+      }
       if (fromClient.headers.host === "sso.cqu.edu.cn") {
         try {
           let body = ""; for await (const chunk of fromClient) body += chunk;
@@ -195,7 +203,7 @@ export async function createEgressProxy({ tlsPort }) {
       clientSocket.destroy();
     });
     clientSocket.on("close", () => upstream?.destroy());
-    if (!["auth.cqu.moe:443", "sso.cqu.edu.cn:443"].includes(request.url)) {
+    if (!["auth.cqu.moe:443", "sso.cqu.edu.cn:443", "challenges.cloudflare.com:443"].includes(request.url)) {
       denied.push(originOf(`https://${request.url ?? "unknown-connect-target"}`));
       clientSocket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;

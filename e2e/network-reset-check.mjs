@@ -58,10 +58,10 @@ try {
   await new Promise(done => setTimeout(done, 100));
   assert.match(await tunnel('denied.example.invalid:443'), /^HTTP\/1.1 403 Forbidden\r\n/);
   assert.equal(upstreamConnections, 0, 'Denied CONNECT must never reach the upstream');
-  for (const host of ['auth.cqu.moe', 'sso.cqu.edu.cn']) {
+  for (const host of ['auth.cqu.moe', 'sso.cqu.edu.cn', 'challenges.cloudflare.com']) {
     assert.match(await tunnel(`${host}:443`, false, 'actual-tunnel-head'), /^HTTP\/1.1 200 Connection Established\r\n/);
   }
-  assert.equal(upstreamConnections, 2);
+  assert.equal(upstreamConnections, 3);
   assert.deepEqual(proxy.denied, ['https://denied.example.invalid', 'https://denied.example.invalid']);
 } finally {
   try {

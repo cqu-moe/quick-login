@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import { startPinnedAuth } from "./auth-runtime.mjs";
 import { createAuthTls, createEgressProxy } from "./network.mjs";
 import { failureMessage } from "./lifecycle.mjs";
@@ -12,7 +13,7 @@ const root = process.cwd();
 const output = resolve(process.env.QUICKLOGIN_E2E_OUTPUT || join(root, `.e2e/run-${Date.now()}`));
 if (!output.startsWith(resolve(root, ".e2e") + "/")) throw new Error("E2E output must be a child of .e2e");
 const authPath = process.env.QUICKLOGIN_E2E_AUTH_PATH || join(root, "..", "QUICKLOGIN-03-deps/auth");
-const expectedCommit = process.env.QUICKLOGIN_E2E_AUTH_COMMIT || "41147c934c577f6a10f5bf3d9cb71597c362a07f";
+const expectedCommit = process.env.QUICKLOGIN_E2E_AUTH_COMMIT || "a80002a786d27919427b50cbe313ab7d9097078d";
 await mkdir(dirname(output), { recursive: true });
 await mkdir(output, { mode: 0o700 });
 
@@ -50,7 +51,8 @@ try {
   if (evidence.build.sourceCommit !== evidence.extensionCommit) throw new Error("Extension build does not match HEAD; run pnpm run build");
   evidence.backgroundSha256 = createHash("sha256").update(await readFile(join(root, "dist/background.js"))).digest("hex");
   runtime = await startPinnedAuth({ authPath, outputDir: output, expectedCommit });
-  tls = await createAuthTls({ outputDir: output, workerPort: runtime.workerPort, schoolRequest: runtime.schoolRequest, responseGate: runtime.responseGate, protect: runtime.protect, tokenUnavailable: runtime.tokenUnavailable });
+  const { turnstileFixtureScript } = await import(pathToFileURL(join(authPath, "e2e/turnstile.mjs")).href);
+  tls = await createAuthTls({ outputDir: output, workerPort: runtime.workerPort, schoolRequest: runtime.schoolRequest, responseGate: runtime.responseGate, protect: runtime.protect, tokenUnavailable: runtime.tokenUnavailable, turnstileFixtureScript });
   runtime.setNetworkReader(tls.readObservations);
   await chmod(tls.certificate, 0o644);
 

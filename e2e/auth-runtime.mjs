@@ -68,6 +68,9 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
     throw new Error("Pinned Auth dependency has tracked modifications");
   }
   await readFile(join(authRoot, "frontend/dist/index.html"));
+  const { TURNSTILE_SECRET, parseTurnstileToken } = await import(pathToFileURL(join(authRoot, "e2e/turnstile.mjs")).href);
+  const { extractEmailSecrets } = await import(pathToFileURL(join(authRoot, "e2e/runtime.mjs")).href);
+  const usedTurnstileTokens = new Set();
 
   const runtimeDir = join(outputDir, "auth-runtime");
   await mkdir(runtimeDir, { recursive: true });
@@ -221,17 +224,14 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
       },
     });
 
-    const reserve = createServer();
-    workerPort = await listenLoopback(reserve);
-    await closeServer(reserve);
-
     const requireAuth = createRequire(join(authRoot, "package.json"));
     const { Miniflare, Log, LogLevel } = requireAuth("miniflare");
     if (schoolEnabled) school = await schoolPlatform(authRoot, resolve("e2e/school"));
     const authOptions = {
       name: "quicklogin-consumer-auth",
       host: "127.0.0.1",
-      port: workerPort,
+      // Bind atomically: releasing a reserved port races parallel test rounds.
+      port: 0,
       modules: [{
         type: "ESModule",
         path: join(runtimeDir, schoolEnabled ? "bundle/worker.js" : "bundle/index.js"),
@@ -252,7 +252,8 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
         BETTER_AUTH_URL: AUTH_ORIGIN,
         BETTER_AUTH_SECRET: "synthetic-quicklogin-e2e-secret-never-use-outside-tests",
         ENCRYPTION_KEY: "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
-        RESEND_API_KEY: "re_synthetic",
+        AUTH_RESEND_API_KEY: "re_synthetic",
+        TURNSTILE_SECRET,
         ENVIRONMENT: "development",
         BIND_EMAIL_DOMAIN: "example.test",
         QUICKLOGIN_DEVICE_MODE: "on",
@@ -270,7 +271,7 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
         const url = new URL(request.url);
         if (url.origin === "https://api.resend.com" && url.pathname === "/emails" && request.method === "POST") {
           const mail = await request.json();
-          const otp = mail.html?.match(/letter-spacing:6px">(\d{6})</)?.[1];
+          const { otp } = extractEmailSecrets(mail);
           if (!otp) throw new Error("Unexpected external email payload");
           for (const recipient of [].concat(mail.to)) {
             if (!recipient.endsWith("@example.test")) throw new Error("Non-synthetic email denied");
@@ -278,12 +279,21 @@ export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
           }
           return Response.json({ id: randomUUID() });
         }
+        if (url.origin === "https://challenges.cloudflare.com" && url.pathname === "/turnstile/v0/siteverify" && request.method === "POST") {
+          const form = await request.json();
+          const claim = parseTurnstileToken(form.response);
+          const valid = claim && form.secret === TURNSTILE_SECRET && !usedTurnstileTokens.has(form.response);
+          if (valid) usedTurnstileTokens.add(form.response);
+          return Response.json(valid
+            ? { success: true, action: claim.action, hostname: claim.hostname, "challenge-ts": new Date().toISOString() }
+            : { success: false, "error-codes": ["invalid-input-response"] });
+        }
         unexpected.push(url.origin);
         return new Response("Unexpected external request denied", { status: 502 });
       },
     };
     mf = new Miniflare(school ? school.configure(authOptions) : authOptions);
-    await mf.ready;
+    workerPort = Number((await mf.ready).port);
     db = await mf.getD1Database("DATABASE", school ? "quicklogin-consumer-auth" : undefined);
     if (school) await school.ready(mf, db);
 

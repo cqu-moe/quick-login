@@ -6,6 +6,7 @@ import { join } from 'node:path';
 // Legitimate policy prerequisite only: actual strong-admin admission and API.
 export async function grantSchoolDevicePolicy(authRoot, runtime, userId, sensitive) {
   const { prepareAccount } = await import(pathToFileURL(join(authRoot, 'e2e/prepare-account.mjs')).href);
+  const { turnstileHeaders } = await import(pathToFileURL(join(authRoot, 'e2e/turnstile.mjs')).href);
   const password = 'Synthetic-school-policy-admin-123!';
   sensitive.add(password);
   const account = await prepareAccount(runtime, { email: `policy-${randomUUID()}@example.test`, password });
@@ -13,7 +14,7 @@ export async function grantSchoolDevicePolicy(authRoot, runtime, userId, sensiti
   const jar = new Map();
   async function request(path, body, method = 'POST') {
     const response = await fetch(`${runtime.origin}/api/v1${path}`, { method, headers: {
-      origin: runtime.origin, 'content-type': 'application/json', cookie: [...jar].map(([key, value]) => `${key}=${value}`).join('; '),
+      origin: runtime.origin, 'content-type': 'application/json', ...turnstileHeaders(path, runtime.origin), cookie: [...jar].map(([key, value]) => `${key}=${value}`).join('; '),
     }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     for (const raw of response.headers.getSetCookie()) { const pair = raw.split(';')[0], index = pair.indexOf('='); jar.set(pair.slice(0, index), pair.slice(index + 1)); }
     if (!response.ok) throw new Error(`Strong-admin policy prerequisite failed (${response.status}, ${path})`);
@@ -28,6 +29,8 @@ export async function grantSchoolDevicePolicy(authRoot, runtime, userId, sensiti
   const { base32 } = await import(pathToFileURL(requireAuth.resolve('@better-auth/utils/base32')).href);
   const raw = new TextDecoder().decode(base32.decode(new URL(enrolled.totpURI).searchParams.get('secret')));
   await request('/auth/two-factor/verify-totp', { code: await createOTP(raw).totp() });
+  const challenge = await request('/auth/security/challenge', { password, purpose: 'admin' });
+  await request('/auth/security/complete', { challenge: challenge.challenge, method: 'totp', code: await createOTP(raw).totp() });
   const preview = await request(`/admin/users/${userId}/quicklogin-quota/preview`, { deviceLimit: 2 });
   await request(`/admin/users/${userId}/quicklogin-quota`, { newLimit: 2, token: preview.data.token }, 'PUT');
 }

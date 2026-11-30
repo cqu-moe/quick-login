@@ -49,7 +49,7 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
       QUICKLOGIN_E2E_AUTH_PATH: ${{ github.workspace }}/.e2e-auth
-      QUICKLOGIN_E2E_AUTH_COMMIT: 41147c934c577f6a10f5bf3d9cb71597c362a07f
+      QUICKLOGIN_E2E_AUTH_COMMIT: a80002a786d27919427b50cbe313ab7d9097078d
       QUICKLOGIN_E2E_VIEWPORT: ${{ matrix.viewport }}
       QUICKLOGIN_E2E_SUITE: ${{ matrix.partition.suite }}
       QUICKLOGIN_E2E_SHARD: ${{ matrix.partition.shard }}
@@ -64,7 +64,7 @@ jobs:
           git -C .e2e-auth fetch --depth 1 origin "$QUICKLOGIN_E2E_AUTH_COMMIT"
           git -C .e2e-auth checkout --detach FETCH_HEAD
           test "$(git -C .e2e-auth rev-parse HEAD)" = "$QUICKLOGIN_E2E_AUTH_COMMIT"
-      # QuickLogin uses pnpm; the pinned Auth root remains npm-lock based.
+      # QuickLogin and the pinned Auth checkout both use frozen pnpm lockfiles.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
       - name: Restore pinned Auth frontend
         id: auth-frontend
@@ -84,7 +84,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             pnpm-lock.yaml
-            .e2e-auth/package-lock.json
+            .e2e-auth/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --prefer-offline
       - name: Restore browser system-package downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -141,9 +141,8 @@ jobs:
           path: .e2e/artifact-failure-control/control.json
           if-no-files-found: error
           retention-days: 14
-      - run: npm ci --prefer-offline
+      - run: pnpm install --frozen-lockfile --prefer-offline
         working-directory: .e2e-auth
-        # Keep pinned Auth 41147c9 on its original npm lock and installer.
       - if: steps.auth-frontend.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
         working-directory: .e2e-auth/frontend

@@ -11,6 +11,33 @@ import { authorize, revoke } from './device-helpers.ts';
 import { popupViewport } from './viewport.ts';
 import { observeWebViewport } from './web-viewport.ts';
 
+test('QUICKLOGIN-03 independent device renewal survives actual Auth website sign-out', { timeout: 180_000 }, async ({ app }) => {
+  const { popup, settings } = await connectDevice(app, 'offline-device', true);
+  try {
+    const before = await localState(popup);
+    const signedOut = await settings.evaluate(async () => {
+      const response = await fetch('/api/v1/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const session = await (await fetch('/api/v1/auth/get-session')).json();
+      return { status: response.status, websiteEnded: session === null };
+    });
+    expect(signedOut).toEqual({ status: 200, websiteEnded: true });
+    expect(await popup.evaluate<{ accepted: boolean }>(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }))).toEqual({ accepted: true });
+    await until(() => popup.evaluate(async () => {
+      const token = (await chrome.storage.local.get('quicklogin.tokens'))['quicklogin.tokens'] as { accessToken: string } | undefined;
+      if (!token) return false;
+      const claims = JSON.parse(atob(token.accessToken.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')));
+      return claims.sid === undefined;
+    }), Boolean);
+    await until(() => localState(popup), state => state.authorization === 'authorized' && state.observation === 'fresh');
+    const after = await localState(popup);
+    expect(after.deviceId).toBe(before.deviceId);
+    expect(after.authGeneration).toBe(before.authGeneration);
+    expect(after.reportEpoch).toBe(before.reportEpoch);
+    expect((await networkEvents()).some(event => event.path.endsWith('/oauth2/token') && event.status === 200)).toBe(true);
+    await recordEvent('offline-device-renewal', { websiteEnded: true, deviceRetained: true, interactiveReconnect: false });
+  } catch (error) { await captureArtifacts('offline-device-renewal-failure', [popup, settings], { error }); throw error; }
+});
+
 test('QUICKLOGIN-03 native alarm wakes a stopped MV3 worker after token transport 503 and rotates the real Auth refresh token', { timeout: 180_000 }, async ({ app }) => {
   const { popup, context, identity } = await connectDevice(app, 'alarm-refresh');
   try {

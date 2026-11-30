@@ -2,6 +2,8 @@
 
 日期：2026-09-15。状态：0.2.0 已实现并通过自动化与独立审查；实际发布、安装包和浏览器验收记录见 docs/operations/quicklogin-release.md。
 
+2026-11-30 授权生命周期补充：官方 QuickLogin 使用 Better Auth 1.7.29 原生 `offline_access` 独立续期；网页 session 到期、退出网页或撤销单个网页会话均保留设备 grant。access token 保留一小时，refresh 每次成功轮换重新计算 30 天；长期闲置过期仍需重新连接。旧带 `sid` 的 access token 失效后自动刷新；原生 60 秒缓存响应也可能含旧 `sid`，每次 API 调用最多两次强制刷新，明确撤销或 `invalid_grant` 不继续尝试。单设备撤销只撤该 grant；退出全部设备、Auth 改密/重置、管理员恢复及封禁显式撤销所有 pending/active grants 并推进 generation。暂停和学校凭据恢复不撤设备授权。该变化沿用 v3 业务协议、Cookie 所有权和本地取消边界；Auth 决策见 `docs/adr/0013-quicklogin-offline-device-grants.md`。部署与发布状态仍以运维证据为准。
+
 ## 1. 决策与目标
 
 采用“统一控制与状态契约，每台安装实例保留独立学校会话”的方案。Auth 管理授权、学校绑定、登录作业和恢复；插件只管理本地意图、浏览器 Cookie、写入回执和页面交互。Auth 设置页、插件弹窗、学校页面提示使用同一组状态语义及动作定义。

@@ -5,7 +5,7 @@
 ## 固定环境与入口
 
 - Node.js `22.22.3`；`e2e@0.21.0`、`@e2e-dev/web@0.15.0`、`playwright-core@1.64.0` 已锁定。
-- Auth 固定为 `41147c934c577f6a10f5bf3d9cb71597c362a07f`，且不得有 tracked 修改。默认只读使用本票独立副本 `QUICKLOGIN-03-deps/auth`；其他位置设置 `QUICKLOGIN_E2E_AUTH_PATH`。依赖负责人或 CI 需先完成该提交的根 `npm ci`、`frontend` 的 frozen pnpm install 和 build。runner 的 bundle、数据库和日志写入本票 `.e2e/`，不写依赖 checkout。
+- Auth 固定为 `a80002a786d27919427b50cbe313ab7d9097078d`，且不得有 tracked 修改。默认只读使用本票独立副本 `QUICKLOGIN-03-deps/auth`；其他位置设置 `QUICKLOGIN_E2E_AUTH_PATH`。依赖负责人或 CI 需先完成该提交的根与 `frontend` 的 frozen pnpm install，以及前端 build。runner 的 bundle、数据库和日志写入本票 `.e2e/`，不写依赖 checkout。
 - Chromium 通过 `pnpm exec e2e-web install chromium --with-deps` 预装；安装浏览器本身不会启动浏览器。
 - 学校旅程要求可用 Docker。先在固定 Auth checkout 运行 `node e2e/school/build.mjs` 构建生产浏览器基础镜像，再拉取 `cloudflare/proxy-everything:3cb1195@sha256:0ef6716c52430096900b150d84a3302057d6cd2319dae7987128c85d0733e3c8`。每个学校旅程基于该镜像构建独占 fixture 镜像，结束后删除自己的容器和镜像；缺少 Docker/镜像直接失败。
 - `openssl` 用于生成每轮独立的短期 TLS 证书。浏览器中的 `https://auth.cqu.moe` 保持原 origin，由本地代理送往本轮真实 Auth；`sso.cqu.edu.cn` 送到同一真实设备容器中的合成学校，不访问生产。SPKI 只放行本轮证书，不关闭全局 TLS 校验。
@@ -81,6 +81,10 @@ Chromium 桌面扩展 E2E 不代表手机真机、权限弹窗、完整后台生
 既有 cookie-store/sync/school-recovery/content 单测保护纯逻辑、排序和更多小型输入组合；这些 E2E 独占真实 Chrome、容器、HTTP 和文档生命周期边界，不能被 fake Chrome/fetch 单测替代。没有为测试增加生产开关或成功状态注入。唯一生产修复位于 sync：辅助 Cookie 验证失败而 TGC 仍在时保留学校已经拒绝的版本；TGC 确实缺失时保留既有重写能力。相应真实学校回归在修复前失败，修复后通过；原缺失 TGC 单测继续保留。
 
 学校替身沿用固定 Auth 的真实 Container/Workflow 观察 wrapper 和 Dockerfile，增加私有外部学校 HTTP transport 及业务页。学校浏览器和扩展浏览器访问同一个设备学校会话注册表；不伪造 chrome.cookies、不 mock 内部 Auth、不 seed ready。准备仅包括合成邀请/验证账号、经实际强认证管理员 quota preview/apply 授予额度、经实际学校绑定入口完成前置绑定。准备会话不注入扩展，扩展仍走真实 OAuth。
+
+固定 Auth 的 Turnstile 脚本和邮件解析工具由测试环境直接复用。原生授权窗口经本地 TLS 代理加载验证码替身，只有脚本的精确路径可用；siteverify 仍检查合成密钥与一次性 token，生产 Turnstile 校验保持开启。管理员额度准备完成真实 MFA 和 admin-purpose challenge 后才调用策略接口。
+
+学校 Chrome 等待验证码时读取真实 `/proc` 启动参数，并在本轮宿主内存保留观测；容器空闲休眠不会抹掉已采集证据。收尾继续核对当前进程、profile、容器与 proxy 清理，以及所有已观测浏览器的安全参数。重启后的相同 PID 不覆盖旧观测。
 
 延迟门只持有真实 upstream 响应字节，不修改内容。CDP 断点仅定位实际构建的时间/崩溃边界，不作为通过判据；若无法定位，运行失败。实际 Cookie、journal、原生 worker 停止/重启、页面导航及服务端读回才是断言。框架能力缺口与 QUICKLOGIN-01 一致，继续使用同一受管 headless 浏览器的 CDP；没有另开浏览器或放宽 profile/keychain 限制。
 
