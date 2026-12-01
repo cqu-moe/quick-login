@@ -392,3 +392,43 @@ it("checks runtime imports in helpers reached only through a type", async () => 
   expect(graph.get("website/helper.ts")).toEqual(["website/side.js"]);
   expect(violations(graph)).toEqual([]);
 });
+
+it.each([
+  { from: "shared", to: "background", expectedViolations: ["src/shared/augment.ts -> src/background/model.ts"] },
+  { from: "background", to: "shared", expectedViolations: [] },
+])("attributes a $from augmentation of $to to its declaring file", async ({ from, to, expectedViolations }) => {
+  const augmenter = `src/${from}/augment.ts`, target = `src/${to}/model.ts`, consumer = `src/${to}/consumer.ts`;
+  const root = fixture({
+    [target]: "export interface Model { value: string }",
+    [augmenter]: `declare module "../${to}/model.js" { interface Model { extra: string } }\nexport {};`,
+    [consumer]: 'import type { Model } from "./model"; export type View = Model;',
+  });
+  const graph = await dependencyGraph(root);
+  expect(graph.get(augmenter)).toEqual([target]);
+  expect(graph.get(consumer)).toEqual([target]);
+  expect(violations(graph)).toEqual(expectedViolations);
+});
+
+it("keeps ambient declarations, aliases and import guards without spurious augmentation edges", async () => {
+  const augmentation = "src/background/augment.ts", model = "src/shared/model.ts";
+  const ambient = "src/shared/extra.d.ts", consumer = "src/shared/view.ts", dangling = "src/background/dangling.d.ts";
+  const root = fixture({
+    "tsconfig.json": JSON.stringify({
+      extends: join(process.cwd(), "tsconfig.json"), include: ["src"],
+      compilerOptions: { paths: { "@model": ["./src/shared/model.ts"] } },
+    }),
+    [model]: "export interface Model { value: number }",
+    [augmentation]: 'declare module "@model" { interface Model { extra: string } }\nexport {};',
+    [ambient]: 'declare module "extra-model" { export interface Extra { value: number } }',
+    [dangling]: 'declare module "./absent" { interface Absent { value: number } }\nexport {};',
+    [consumer]: 'import type { Model } from "@model"; import type { Extra } from "extra-model"; export type View = Model & Extra;',
+  });
+  const graph = await dependencyGraph(root);
+  expect(graph.get(augmentation)).toEqual([model]);
+  expect(graph.get(dangling)).toEqual([]);
+  expect(graph.get(consumer)?.toSorted()).toEqual([ambient, model].toSorted());
+  expect(violations(graph)).toEqual([]);
+
+  writeFileSync(join(root, consumer), 'import type { Missing } from "./absent"; export type View = Missing;');
+  await expect(dependencyGraph(root)).rejects.toThrow(`${consumer} type dependency: ./absent`);
+});

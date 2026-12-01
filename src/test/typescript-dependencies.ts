@@ -2,9 +2,16 @@ import { execFileSync } from "node:child_process";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Project } from "typescript/unstable/sync";
-import { SyntaxKind } from "typescript/unstable/ast";
-import { isStringLiteral } from "typescript/unstable/ast/is";
+import { SyntaxKind, type Node, type SourceFile } from "typescript/unstable/ast";
+import { isModuleDeclaration, isStringLiteral } from "typescript/unstable/ast/is";
 import { normalizePath } from "vite";
+
+// A `declare module "x"` inside an external module augments x. The augmentation
+// belongs to the file declaring it, so it is a dependency of that file only.
+function isModuleAugmentation(declaration: Node, source: SourceFile): boolean {
+  return isModuleDeclaration(declaration) &&
+    source.moduleAugmentations.some(name => name.pos === declaration.name.pos && name.end === declaration.name.end);
+}
 
 // TS7's checker exposes module symbols. For files included without a symbol,
 // --explainFiles identifies the target selected by this same compiler and tsconfig.
@@ -58,18 +65,22 @@ export function compilerDependencies(project: Project, root: string) {
         targets.push(...resolved);
       }
     }
-    const imports = file.imports.filter(isStringLiteral);
-    const symbols = project.checker.getSymbolAtLocation(imports);
+    const requests = [...file.imports, ...file.moduleAugmentations].filter(isStringLiteral);
+    const symbols = project.checker.getSymbolAtLocation(requests);
     for (const [index, symbol] of symbols.entries()) {
-      const request = imports[index];
+      const request = requests[index];
       if (!symbol) {
         const resolved = includedFiles(file.fileName, `Imported via ${request.getText(file)}`);
         if (resolved.length) targets.push(...resolved);
         else if (!runtimeRequests?.has(request.text)) throw new Error(`Cannot resolve ${importer} type dependency: ${request.text}`);
         continue;
       }
-      for (const declaration of symbol.declarations) {
-        const source = declaration.resolve()!.getSourceFile();
+      for (const handle of symbol.declarations) {
+        const declaration = handle.resolve()!;
+        const source = declaration.getSourceFile();
+        // An augmentation is owned by the file declaring it, which gets its own
+        // edge to the target. Ordinary importers do not depend on augmenters.
+        if (isModuleAugmentation(declaration, source)) continue;
         // An ambient declaration in the importer itself adds no file dependency.
         if (source.fileName !== file.fileName || declaration.kind === SyntaxKind.SourceFile) targets.push(source.fileName);
       }
