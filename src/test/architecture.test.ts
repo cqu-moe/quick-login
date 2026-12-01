@@ -58,9 +58,14 @@ function runtimeImports(file: string, source: string): string[] {
 }
 
 // TypeScript sees declarations and imports erased by the browser build.
-function compilerTargets(project: Project, importer: string, runtimeRequests: string[]): string[] {
-  const file = project.program.getSourceFile(importer);
-  if (!file) return [];
+function compilerTargets(project: Project, root: string, importer: string, runtimeRequests: string[]): string[] {
+  const file = project.program.getSourceFile(join(root, importer));
+  if (!file) {
+    if (/\.[cm]?tsx?$/.test(importer)) {
+      throw new Error(`${importer} is outside ${relative(root, project.configFileName)}; include it to check its type imports`);
+    }
+    return [];
+  }
   const imports = file.imports.filter(isStringLiteral).filter(node => isLocalRequest(node.text));
   const symbols = project.checker.getSymbolAtLocation(imports);
   const targets: string[] = [];
@@ -96,7 +101,7 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
         const { code } = await transformWithOxc(readFileSync(importer, "utf8"), importer, { sourcemap: false });
         requests = runtimeImports(file, code);
       }
-      const targets = compilerTargets(project, importer, requests);
+      const targets = compilerTargets(project, root, file, requests);
       for (const request of requests) {
         const target = await resolveId(environment, request, importer);
         if (!target) throw new Error(`Cannot resolve ${file} runtime import: ${request}`);
@@ -229,7 +234,7 @@ it("follows website helpers outside src to their dependencies", async () => {
   const entry = "website/src/main.ts", helper = "website/helper.ts", shared = "src/shared/facts.ts";
   const background = "src/background/marker.ts";
   const root = fixture({
-    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src"] }),
+    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src", "helper.ts"] }),
     [entry]: 'import "../helper";',
     [helper]: 'export * from "../src/shared/facts";',
     [shared]: 'export const value = 1;',
@@ -248,4 +253,18 @@ it("follows website helpers outside src to their dependencies", async () => {
 
   writeFileSync(join(root, entry), 'export { default as source } from "./main.ts?raw";');
   expect(violations(await dependencyGraph(root, "website"))).toEqual([]);
+});
+
+it("checks the type dependencies of a worker reached only through the website build", async () => {
+  const worker = "website/outside.ts", background = "src/background/model.ts";
+  const config = { extends: join(process.cwd(), "website/tsconfig.json"), include: ["src"] };
+  const root = fixture({
+    "website/tsconfig.json": JSON.stringify(config),
+    "website/src/main.ts": 'import Worker from "../outside.ts?worker"; new Worker();',
+    [worker]: 'import type { Model } from "../src/background/model"; console.log({} as Model);',
+    [background]: 'export type Model = { value: string };',
+  });
+  await expect(dependencyGraph(root, "website")).rejects.toThrow("website/outside.ts is outside website/tsconfig.json");
+  writeFileSync(join(root, "website/tsconfig.json"), JSON.stringify({ ...config, include: ["src", "outside.ts"] }));
+  expect(violations(await dependencyGraph(root, "website"))).toEqual([`${worker} -> ${background}`]);
 });
