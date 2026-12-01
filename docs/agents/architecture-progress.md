@@ -13,7 +13,7 @@
 | 旧计时器重试策略仅有自测 | 删除无生产调用的 `retryBounded` 等函数。Cookie 写入保留原错误代码与字段。重试时刻由 `sync` 调度 | Cookie 写入入口覆盖瞬时与权限错误，v3 同步测试覆盖 alarm 与服务端重试时间 |
 | 本地模式与 Cookie 状态在网络与 UI 中分别组装 | `background/local-report.ts` 从存储事实生成报告；UI 继续独立处理未连接设备和正在确认的切换 | 对账 JSON、无设备的弹窗、手动模式及外来会话测试 |
 | 唯一 Cookie 写入器靠启动时赋值 | `sync` 直接调用 `cookie-store.applyEnvelope`。删除运行时 setter、兜底失败实现与启动装配 | 真实写入及 Vitest 替身共用同一模块接口。worker 重启、过期写入、用户撤销和研究测试保留原入口 |
-| 商店脚本因连字符文件名使用动态加载，两个打包器分别维护 ZIP 条目格式 | 自动准备步骤直接导入 Python 模块。Canary 和商店包共用 `release.write_archive_entry`，分别负责目录遍历和 manifest 转换 | Python 发布套件覆盖本地 CLI 与商店准备流程。以 `8a60549` 的同一份 dist 打包，两种 ZIP 各自与重构前的 SHA-256 相同 |
+| 商店脚本因连字符文件名使用动态加载，两个打包器分别维护 ZIP 条目格式 | 自动准备步骤直接导入 Python 模块。Canary 和商店包共用 `release.write_archive_entry`，分别负责目录遍历和 manifest 转换 | Python 发布套件通过子进程解析本地 CLI 的完整 stdout，核对 ZIP 路径和 stderr 检查日志，并覆盖商店准备流程。以 `8a60549` 的同一份 dist 打包，两种 ZIP 各自与重构前的 SHA-256 相同 |
 | 历史 UX 套件与正式回归出现分歧 | 审计配置指向已覆盖其场景的四个活动测试文件；删除四个副本。保留历史版本、日志与截图索引 | 通过原审计配置运行 25 项测试；另一独立协议研究配置保留跨仓库用例 |
 | 官网构建和产物检查各列一次页面 | `website/entries.ts` 维护正式 HTML 入口，checker 读回 dist 页面与 canonical，核对 sitemap。路径规则用首页、目录首页和文件名以 index 结尾的独立页面做回归 | `check:website` 独立要求 Wrangler 使用的根 404 页。临时从入口删除该页后，Vite 构建成功，产物检查按预期失败 |
 | 学校登录入口和手动反馈在多个执行环境重复 | 内容脚本和后台共用登录路径匹配，Cookie 查找复用相同路径，手动反馈通过共享消息契约提供 | 登录表单、后台 sender、特殊路径 Cookie 与内容事件测试 |

@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import zipfile
 
 from release import (archive_directory, git, json_bytes, version_tuple,
@@ -63,7 +64,7 @@ def build_webstore(repo, output):
     """Package the committed HEAD of ``repo`` after running its package checks."""
     if git(repo, "status", "--porcelain"):
         raise ValueError("Commit source changes before packaging")
-    subprocess.run(["pnpm", "run", "check:package"], cwd=repo, check=True)
+    subprocess.run(["pnpm", "run", "check:package"], cwd=repo, stdout=sys.stderr, check=True)
     dist = repo / "dist"
     payload = archive_directory(dist)
     verify_directory_archive(payload, dist)

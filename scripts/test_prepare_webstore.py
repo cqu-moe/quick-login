@@ -1,11 +1,9 @@
 import base64
-import contextlib
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -200,16 +198,23 @@ class PrepareWebstoreTests(unittest.TestCase):
         for name in ("background.js", "icon.png", "build-info.json", "manifest.json"):
             (repo / "dist" / name).write_bytes((self.root / "dist" / name).read_bytes())
         output = repo / "out"
-        stdout = io.StringIO()
-        def git(root, *args):
-            return COMMIT if args[0] == "rev-parse" else ""
-        with patch.object(sys, "path", [str(repo / "scripts"), *sys.path]), patch.object(
-                sys, "argv", ["package-webstore.py", "--output", str(output)]), patch(
-                "package_webstore.git", side_effect=git), patch(
-                "package_webstore.subprocess.run") as check, contextlib.redirect_stdout(stdout):
-            runpy.run_path(str(repo / "scripts" / "package-webstore.py"), run_name="__main__")
-        check.assert_called_once_with(["pnpm", "run", "check:package"], cwd=repo.resolve(), check=True)
-        result = json.loads(stdout.getvalue())
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        commands = {
+            "git": f'case "$*" in "status --porcelain") ;; "rev-parse HEAD") echo {COMMIT} ;; *) exit 1 ;; esac',
+            "pnpm": 'test "$*" = "run check:package" && echo "package diagnostic"',
+        }
+        for name, body in commands.items():
+            executable = bin_dir / name
+            executable.write_text("#!/bin/sh\n" + body + "\n")
+            executable.chmod(0o755)
+        checked = subprocess.run(
+            [sys.executable, repo / "scripts/package-webstore.py", "--output", output],
+            env={**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]},
+            capture_output=True, text=True, check=True,
+        )
+        result = json.loads(checked.stdout)
+        self.assertIn("package diagnostic", checked.stderr)
         self.assertEqual(result["sourceCommit"], COMMIT)
         self.assertEqual(result["filename"], "cqu-quicklogin-0.4.9-webstore.zip")
         output = output.resolve()
