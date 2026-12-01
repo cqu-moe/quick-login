@@ -1,0 +1,35 @@
+import { installChromeFake } from "./chrome-fake.mjs";
+
+// workerd runs the packaged extension without network or host filesystem access.
+export default {
+  async test(_controller, env) {
+    const requests = [];
+    const firstRequest = Promise.withResolvers();
+    globalThis.fetch = async input => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      requests.push(url);
+      firstRequest.resolve();
+      return Response.json({ status: 1 });
+    };
+    const { fake, dispatchRuntimeMessage } = installChromeFake();
+    const popup = new URL(`chrome-extension://${fake.runtime.id}/popup.html`);
+    globalThis.location = new URL(env.ENTRY, popup);
+    await import("./dist/" + env.ENTRY);
+    const reply = await dispatchRuntimeMessage({ type: "SWITCH_TO_MANAGED" }, { id: fake.runtime.id, url: popup.href });
+    if (!reply?.ok) throw new Error("Packaged worker did not handle the popup action");
+
+    // The action reports telemetry asynchronously after reading the in-memory Chrome store.
+    await Promise.race([firstRequest.promise, scheduler.wait(2000)]);
+    await scheduler.wait(0);
+    for (const url of requests) {
+      const endpoint = url.origin + url.pathname;
+      if (endpoint !== "https://p.cqu.moe/e/") throw new Error("unexpected telemetry endpoint: " + endpoint);
+    }
+    if (env.TELEMETRY_ENABLED === "true" && !requests.length) {
+      throw new Error("Packaged worker did not send the expected telemetry event");
+    }
+    if (env.TELEMETRY_ENABLED === "false" && requests.length) {
+      throw new Error("Packaged worker sent telemetry without a project token");
+    }
+  },
+};

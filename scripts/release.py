@@ -68,20 +68,24 @@ def write_immutable(path, content):
             raise ValueError(f'Refusing to overwrite {path.name}')
 
 
+def write_archive_entry(archive, name, content):
+    entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    entry.create_system = 3
+    entry.external_attr = 0o100644 << 16
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    archive.writestr(entry, content, compresslevel=9)
+
+
 def archive_directory(root):
     files = sorted(root.rglob('*'))
     if any(path.is_symlink() for path in files):
         raise ValueError('Symlinks are not allowed in the archive')
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    with zipfile.ZipFile(buffer, 'w') as archive:
         for path in files:
             if not path.is_file():
                 continue
-            entry = zipfile.ZipInfo(path.relative_to(root).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
-            entry.create_system = 3
-            entry.external_attr = 0o100644 << 16
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(entry, path.read_bytes(), compresslevel=9)
+            write_archive_entry(archive, path.relative_to(root).as_posix(), path.read_bytes())
     return buffer.getvalue()
 
 

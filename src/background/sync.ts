@@ -1,17 +1,18 @@
 import type { LocalState, RecoveryRound } from "../shared/contracts";
 import { PREPARING_SYNC_DELAY_MS, SYNC_ALARM } from "../shared/config";
-import { REASON_CODES, sameTuple, tupleForSnapshot, type DeviceSnapshot, type ExportEnvelope, type ReasonCode } from "../shared/protocol-v3.generated";
+import { PROTOCOL_VERSION, REASON_CODES, sameTuple, tupleForSnapshot, type DeviceSnapshot, type ExportEnvelope, type Receipt, type ReasonCode } from "../shared/protocol-v3.generated";
 import * as api from "./api-v3";
+import { localCookieState } from "./local-report";
 import { clearDeviceAuthorization } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
-import { clearOwnedCookies, inspectManagedCookies, inspectLocalTgc, hasManagedSwitch, snapshotLocalTgc } from "./cookie-store";
+import { applyEnvelope, clearOwnedCookies, inspectManagedCookies, inspectLocalTgc, hasManagedSwitch, snapshotLocalTgc } from "./cookie-store";
 import { withUpdateGuard } from "./updates";
 import {
   captureQuickloginOperation,
   durationFrom,
   telemetryTrigger,
   telemetryErrorCode,
-} from "../shared/posthog";
+} from "./posthog";
 
 export type SyncReason = "alarm" | "startup" | "network" | "enable" | "login_form" | "user_retry" | "popup";
 type SyncRunResult = {
@@ -19,13 +20,8 @@ type SyncRunResult = {
   noOp?: boolean;
   suppressSyncEvent?: boolean;
 };
-export type EnvelopeWriter = (envelope: ExportEnvelope,
-  options: { localGeneration: number; allowForeignOnce: boolean }) => Promise<"applied" | "foreign_session" | "cancelled">;
-let writer: EnvelopeWriter = async () => { throw new api.ApiFailure("LOCAL_WRITE_FAILED"); };
 let syncFlight: Promise<void> | null = null;
 const pendingReasons = new Set<SyncReason>();
-
-export function setEnvelopeWriter(next: EnvelopeWriter): void { writer = next; }
 
 async function schedule(when: number): Promise<void> {
   await chrome.alarms.create(`${SYNC_ALARM}-retry`, { when: Math.max(Date.now() + 30_000, when) });
@@ -89,6 +85,22 @@ async function adopt(snapshot: DeviceSnapshot, fence: number, centralUserId?: st
   });
 }
 
+// Both ACK transports finish the same local transition after their own freshness checks.
+function acknowledgedState(state: LocalState, receipt: Receipt | null): LocalState {
+  if (!receipt) {
+    return { ...state, receipt: null, pendingAck: false, appliedVersion: null, localWriteState: "idle" };
+  }
+  const recovered = receipt.result === "applied" && receipt.verifiedAt !== null &&
+    state.loginRecovery?.appliedExportId === receipt.exportId;
+  return {
+    ...state,
+    pendingAck: false,
+    loginRecovery: recovered && state.loginRecovery
+      ? { ...state.loginRecovery, acknowledgedExportId: receipt.exportId }
+      : state.loginRecovery,
+  };
+}
+
 async function ackCurrent(local: LocalState): Promise<void> {
   if (!local.receipt) return;
   const receipt = local.receipt;
@@ -99,17 +111,14 @@ async function ackCurrent(local: LocalState): Promise<void> {
     throw new api.ApiFailure("CONTRACT_INVALID");
   }
   if (!ack.accepted || !sameTuple(ack.acceptedTuple,receipt)) {
-    await updateLocalState((state) => ({ ...state, receipt:null, pendingAck:false, appliedVersion:null, localWriteState:"idle" }));
+    await updateLocalState(state => acknowledgedState(state, null));
     await schedule(Date.now()+30_000);
     return;
   }
   await adopt(ack.snapshot, local.localGeneration);
   await updateLocalState((state) => state.localGeneration === local.localGeneration &&
     state.receipt?.exportId === receipt.exportId && sameTuple(state.receipt,receipt)
-    ? { ...state,pendingAck:false,
-      loginRecovery: receipt.result === "applied" && receipt.verifiedAt !== null &&
-        state.loginRecovery?.appliedExportId === receipt.exportId
-        ? {...state.loginRecovery,acknowledgedExportId:receipt.exportId} : state.loginRecovery } : state);
+    ? acknowledgedState(state, receipt) : state);
 }
 
 async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
@@ -129,7 +138,7 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
   try {
     if (reason === "startup" || local.protocolSupport !== "supported" || !local.snapshot) {
       const capabilities = await api.capabilities();
-      if (!capabilities.supportedProtocolVersions.includes(3) || !capabilities.features.reconcile || !capabilities.features.receipts) {
+      if (!capabilities.supportedProtocolVersions.includes(PROTOCOL_VERSION) || !capabilities.features.reconcile || !capabilities.features.receipts) {
         await updateLocalState((state) => ({ ...state,protocolSupport:"service_upgrading",observation:"stale" }));
         await schedule(Date.now()+60_000);
         return { outcome: "partial" };
@@ -177,11 +186,7 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       if (ack.accepted && !sameTuple(ack.acceptedTuple,local.receipt)) throw new api.ApiFailure("CONTRACT_INVALID");
       local = await updateLocalState((state) => {
         if (state.localGeneration !== local.localGeneration || state.receipt?.exportId !== ack.exportId) return state;
-        return ack.accepted ? { ...state,pendingAck:false,
-          loginRecovery: state.receipt?.result === "applied" && state.receipt.verifiedAt !== null &&
-            state.loginRecovery?.appliedExportId === ack.exportId
-            ? {...state.loginRecovery,acknowledgedExportId:ack.exportId} : state.loginRecovery }
-          : { ...state,receipt:null,pendingAck:false,appliedVersion:null,localWriteState:"idle" };
+        return acknowledgedState(state, ack.accepted ? state.receipt : null);
       });
     }
     let remote = local.snapshot;
@@ -289,7 +294,7 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       envelope,
       startedAt: Date.now(),
     };
-    const applied = await writer(envelope,{ localGeneration:generationFence,
+    const applied = await applyEnvelope(envelope,{ localGeneration:generationFence,
       allowForeignOnce:hasManagedSwitch(await readLocalState()) });
     const applyTelemetry = activeApply;
     activeApply = null;
@@ -438,7 +443,7 @@ export async function retryAutomaticNow(): Promise<boolean> {
 }
 export async function switchToManagedOnce(): Promise<boolean> {
   const before = await readLocalState();
-  if (api.localCookieState(before) !== "foreign") return false;
+  if (localCookieState(before) !== "foreign") return false;
   const tgc = await snapshotLocalTgc();
   let accepted = false;
   await updateLocalState(state => {
@@ -447,7 +452,7 @@ export async function switchToManagedOnce(): Promise<boolean> {
         state.localGeneration !== before.localGeneration ||
         !state.deviceId || !versions || versions.bindingEpoch === null || versions.credentialRevision === null ||
         !state.enabledIntent || state.manualOverride || state.authorization !== "authorized" ||
-        api.localCookieState(state) !== "foreign") return state;
+        localCookieState(state) !== "foreign") return state;
     accepted = true;
     return { ...state, managedSwitch: { id:crypto.randomUUID(), deviceId:state.deviceId,
       authGeneration:state.authGeneration, localGeneration:state.localGeneration, generation:versions.generation,

@@ -2,7 +2,9 @@ import { defineConfig } from "vite";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
+import { publicAssetsOnly } from "../scripts/vite-public-assets";
 import { releaseContent } from "./releases.ts";
+import { pages } from "./entries.ts";
 const root = import.meta.dirname;
 const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const releases = releaseContent(resolve(root, "../docs/releases"), JSON.parse(readFileSync(resolve(root, "../package.json"), "utf8")).version);
@@ -11,6 +13,7 @@ export default defineConfig({
   define: { __QUICKLOGIN_WEBSITE_RELEASE__: JSON.stringify(`${JSON.parse(readFileSync(resolve(root, "../package.json"), "utf8")).version}+${sourceCommit}`) },
   appType: "mpa",
   plugins: [
+    publicAssetsOnly,
     {
       name: "release-notes",
       transformIndexHtml(html) { return html.replace("<!-- release-entries -->", releases.html); },
@@ -38,20 +41,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
-      input: Object.fromEntries(
-        [
-          "index",
-          "popup-preview",
-          "download/index",
-          "faq/index",
-          "privacy/index",
-          "changelog/index",
-          "404",
-        ].map((page) => [
-          page.replace("/index", ""),
-          resolve(root, `${page}.html`),
-        ]),
-      ),
+      input: Object.fromEntries(pages.map(page => [page, resolve(root, page)])),
     },
   },
   server: { host: "127.0.0.1", port: 4173, strictPort: true },

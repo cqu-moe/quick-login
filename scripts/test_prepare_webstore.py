@@ -189,6 +189,39 @@ class PrepareWebstoreTests(unittest.TestCase):
                 self.assertIn("Canary ZIP differs from the trusted Git build", stderr.getvalue())
                 self.assertFalse(output.exists())
 
+    def test_local_cli_packages_committed_dist_and_reports_metadata(self):
+        repo = self.root / "local-repo"
+        (repo / "scripts").mkdir(parents=True)
+        for name in ("package-webstore.py", "package_webstore.py", "release.py"):
+            (repo / "scripts" / name).write_bytes(Path(__file__).with_name(name).read_bytes())
+        (repo / "dist").mkdir()
+        for name in ("background.js", "icon.png", "build-info.json", "manifest.json"):
+            (repo / "dist" / name).write_bytes((self.root / "dist" / name).read_bytes())
+        output = repo / "out"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        commands = {
+            "git": f'case "$*" in "status --porcelain") ;; "rev-parse HEAD") echo {COMMIT} ;; *) exit 1 ;; esac',
+            "pnpm": 'test "$*" = "run check:package" && echo "package diagnostic"',
+        }
+        for name, body in commands.items():
+            executable = bin_dir / name
+            executable.write_text("#!/bin/sh\n" + body + "\n")
+            executable.chmod(0o755)
+        checked = subprocess.run(
+            [sys.executable, repo / "scripts/package-webstore.py", "--output", output],
+            env={**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]},
+            capture_output=True, text=True, check=True,
+        )
+        result = json.loads(checked.stdout)
+        self.assertIn("package diagnostic", checked.stderr)
+        self.assertEqual(result["sourceCommit"], COMMIT)
+        self.assertEqual(result["filename"], "cqu-quicklogin-0.4.9-webstore.zip")
+        output = output.resolve()
+        self.assertEqual(result["path"], str(output / COMMIT / result["filename"]))
+        self.assertEqual(json.loads((output / COMMIT / "package.json").read_text()),
+                         {key: value for key, value in result.items() if key != "path"})
+
 
 class RebuildCanaryTests(unittest.TestCase):
     def setUp(self):

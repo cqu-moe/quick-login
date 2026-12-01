@@ -20,11 +20,17 @@ function area(store: Stored): chrome.storage.StorageArea {
   } as unknown as chrome.storage.StorageArea;
 }
 
-function event<T extends (...args: any[]) => void>(): chrome.events.Event<T> {
-  return { addListener() {}, removeListener() {}, hasListener: () => false } as never;
+function event<T extends (...args: any[]) => void>(listeners = new Set<T>()) {
+  return {
+    addListener: (listener: T) => { listeners.add(listener); },
+    removeListener: (listener: T) => { listeners.delete(listener); },
+    hasListener: (listener: T) => listeners.has(listener),
+    hasListeners: () => listeners.size > 0,
+  };
 }
 
 export function installChromeFake() {
+  const messageListeners = new Set<Parameters<typeof chrome.runtime.onMessage.addListener>[0]>();
   const local: Stored = {};
   const session: Stored = {};
   const alarms = new Map<string, chrome.alarms.Alarm>();
@@ -109,7 +115,7 @@ export function installChromeFake() {
       onUpdateAvailable: event(),
       onInstalled: event(),
       onStartup: event(),
-      onMessage: event(),
+      onMessage: event(messageListeners),
       onMessageExternal:event(),
       sendMessage: async () => ({ kind: "idle" }),
     },
@@ -129,6 +135,25 @@ export function installChromeFake() {
   Object.assign(globalThis, { chrome: fake });
   return {
     fake, local, session, alarms, cookieStore, tabUpdates,
+    dispatchRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender) {
+      return new Promise<unknown>((resolve, reject) => {
+        let pending = false;
+        for (const listener of [...messageListeners]) {
+          let open = true;
+          const result: unknown = listener(message, sender, response => {
+            if (open) resolve(response);
+          });
+          // Returning true keeps this listener's callback open after it returns.
+          open = result === true;
+          if (open) pending = true;
+          if (result instanceof Promise) {
+            pending = true;
+            result.then(resolve, reject);
+          }
+        }
+        if (!pending) resolve(undefined);
+      });
+    },
     getCookie: (name: string, path = "/", storeId = "0") =>
       [...cookieStore.values()].find((cookie) =>
         cookie.name === name && cookie.path === path && cookie.storeId === storeId

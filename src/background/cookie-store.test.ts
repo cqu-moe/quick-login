@@ -87,8 +87,15 @@ describe("managed SSO cookies", () => {
       return value;
     });
     await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: true }))
-      .rejects.toMatchObject({ code: "COOKIE_WRITE_TRANSIENT" });
+      .rejects.toMatchObject({ message: "COOKIE_WRITE_TRANSIENT", code: "COOKIE_WRITE_TRANSIENT", retryAfterMs: null });
     expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("previous-test-value");
+  });
+
+  it("preserves the permission error shape through the public apply seam", async () => {
+    vi.spyOn(chrome.cookies, "set").mockImplementation(async () => null);
+
+    await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: false }))
+      .rejects.toMatchObject({ message: "COOKIE_PERMISSION_DENIED", code: "COOKIE_PERMISSION_DENIED", retryAfterMs: null });
   });
 
   it("discards an interrupted write after disable instead of restoring its snapshot", async () => {

@@ -2,6 +2,7 @@ import { build, defineConfig } from "vite";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { publicAssetsOnly } from "./scripts/vite-public-assets";
 import { CONTRACT_DIGEST, PROTOCOL_VERSION } from "./src/shared/protocol-v3.generated.ts";
 
 const sourceCommit=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
@@ -9,7 +10,7 @@ const packageVersion=JSON.parse(readFileSync(new URL("./package.json",import.met
 
 export default defineConfig({
   define:{ __QUICKLOGIN_BUILD_ID__:JSON.stringify(sourceCommit) },
-  plugins:[{
+  plugins:[publicAssetsOnly, {
     name: "quicklogin-content-script",
     async generateBundle() {
       // Manifest content scripts cannot import shared ES chunks from the popup.
@@ -31,11 +32,18 @@ export default defineConfig({
       }
       this.emitFile({ type: "asset", fileName: "content.js", source: chunk.code });
     },
-  },{name:"quicklogin-provenance",generateBundle(){
-    this.emitFile({type:"asset",fileName:"build-info.json",source:JSON.stringify({
-      extensionVersion:packageVersion,sourceCommit,protocolVersion:PROTOCOL_VERSION,contractDigest:CONTRACT_DIGEST,
-    },null,2)+"\n"});
-  }}],
+  }, {
+    name: "quicklogin-provenance",
+    generateBundle() {
+      const { env, isProduction } = this.environment.config;
+      const telemetryEnabled = Boolean(env.VITE_POSTHOG_PROJECT_TOKEN?.trim()) &&
+        (isProduction || env.VITE_POSTHOG_ALLOW_NON_PRODUCTION === "true");
+      this.emitFile({ type: "asset", fileName: "build-info.json", source: JSON.stringify({
+        extensionVersion: packageVersion, sourceCommit, protocolVersion: PROTOCOL_VERSION,
+        contractDigest: CONTRACT_DIGEST, telemetryEnabled,
+      }, null, 2) + "\n" });
+    },
+  }],
   build: {
     outDir: "dist",
     emptyOutDir: true,

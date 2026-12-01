@@ -2,7 +2,7 @@
 
 Chrome MV3 扩展，为每个安装实例维护独立的重庆大学统一认证会话。Auth 负责设备授权、额度、云端学校会话和撤销；扩展后台按版本同步限定于 `sso.cqu.edu.cn` 的 Cookie，不读取或保存学校密码。
 
-源码版本以 `package.json` 为准，协议以 `src/shared/config.ts` 为准；发布及线上读回证据见 [发布记录](docs/operations/quicklogin-release.md)。Auth 与插件共用状态契约，通过 reconcile 对账、持久恢复作业、带完整版本的 Cookie 导出和应用回执完成同步。网络失联、学校密码问题、设备退出和浏览器同步失败分别处理；只有当前会话已写入并确认后才显示“已就绪”。[完整设计](docs/superpowers/specs/2026-09-15-quicklogin-020-protocol-design.md)记录状态、恢复与升级规则。
+源码版本以 `package.json` 为准，协议版本和消息结构以 Auth 生成的 `src/shared/protocol-v3.generated.ts` 为准；发布及线上读回证据见 [发布记录](docs/operations/quicklogin-release.md)。Auth 与插件共用状态契约，通过 reconcile 对账、持久恢复作业、带完整版本的 Cookie 导出和应用回执完成同步。网络失联、学校密码问题、设备退出和浏览器同步失败分别处理；只有当前会话已写入并确认后才显示“已就绪”。[完整设计](docs/superpowers/specs/2026-09-15-quicklogin-020-protocol-design.md)记录状态、恢复与升级规则。
 
 本仓库是正式扩展源码；`experiment/` 仅保留早期验证材料，不能作为 Chrome 加载目录。
 
@@ -30,7 +30,7 @@ pnpm run check:package
 
 ## Auth 公开配置
 
-扩展只包含公开配置，定义在 `src/shared/config.ts`：Auth origin、public OAuth `clientId` 和协议版本。正式构建前必须让这些值与 Auth 管理模型登记的客户端一致：
+扩展只包含公开配置，定义在 `src/shared/config.ts`：Auth origin、public OAuth `clientId` 和 API 路径。正式构建前必须让这些值与 Auth 管理模型登记的客户端一致：
 
 - public client，`tokenEndpointAuthMethod=none`，不使用 `client_secret`；
 - PKCE S256 必选，不能跳过 consent；

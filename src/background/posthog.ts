@@ -1,8 +1,9 @@
+import { commonPostHogOptions } from "../shared/posthog-options";
 import { PostHog } from "posthog-js/dist/module.no-external";
-export { sanitizePostHogEvent, telemetryErrorCode } from "./posthog-privacy";
-import { sanitizePostHogEvent } from "./posthog-privacy";
-import { readLocalState } from "../background/storage";
-import type { LocalState } from "./contracts";
+export { sanitizePostHogEvent, telemetryErrorCode } from "../shared/posthog-privacy";
+import { sanitizePostHogEvent } from "../shared/posthog-privacy";
+import { readLocalState } from "./storage";
+import type { LocalState } from "../shared/contracts";
 
 export type QuickLoginOperation =
   | "connect"
@@ -47,35 +48,13 @@ async function client(distinctId: string): Promise<PostHog | null> {
       client: (async () => {
         const instance = new PostHog();
         instance.init(token, {
-          api_host: import.meta.env.VITE_POSTHOG_HOST?.trim() || "https://p.cqu.moe",
-          ui_host: "https://us.posthog.com",
-          defaults: "2026-05-30",
+          ...commonPostHogOptions(import.meta.env.VITE_POSTHOG_HOST),
           bootstrap: { distinctID: distinctId },
           persistence: "memory",
-          disable_external_dependency_loading: true,
-          capture_pageview: false,
-          capture_pageleave: false,
-          autocapture: false,
-          rageclick: false,
-          capture_performance: false,
-          capture_heatmaps: false,
-          capture_dead_clicks: false,
           disable_session_recording: true,
-          disable_surveys: true,
-          disable_surveys_automatic_display: true,
-          disable_product_tours: true,
-          disable_conversations: true,
-          disable_web_experiments: true,
-          logs: { captureConsoleLogs: false },
-          save_referrer: false,
-          save_campaign_params: false,
-          disable_scroll_properties: true,
           advanced_disable_flags: true,
           request_batching: false,
-          person_profiles: "never",
-          capture_exceptions: false,
           before_send: event => sanitizePostHogEvent(event),
-          ip: false,
         });
         return instance;
       })().catch((error: unknown) => {

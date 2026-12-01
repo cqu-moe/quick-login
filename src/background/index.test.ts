@@ -4,7 +4,6 @@ import { sync } from "./sync";
 import { initialLocalState, LOCAL_STATE_KEY } from "./storage";
 
 vi.mock("./sync", () => ({
-  setEnvelopeWriter: vi.fn(),
   sync: vi.fn().mockResolvedValue(undefined),
   setEnabled: vi.fn().mockResolvedValue(true),
   recordFailure: vi.fn().mockResolvedValue(undefined),

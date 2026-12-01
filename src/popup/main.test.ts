@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installChromeFake } from "../test/chrome-fake";
 import { readySnapshot, receipt } from "../test/protocol-fixtures";
-import type { PopupInput } from "./view-model";
+import type { PopupInput } from "../shared/popup-view";
 
 const readyInput: PopupInput = {
   snapshot: readySnapshot(),

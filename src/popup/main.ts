@@ -1,10 +1,10 @@
 import "./style.css";
 import { sendUiMessage } from "../shared/ui-message";
-import { ACTION_LABELS, derivePopupView, type PopupAction, type PopupInput, type PopupView } from "./view-model";
-import type { ExtensionUpdateStatus } from "../background/updates";
+import { ACTION_LABELS, derivePopupView, type PopupAction, type PopupInput, type PopupView } from "../shared/popup-view";
+import type { BackgroundMessage, ExtensionUpdateStatus } from "../shared/messages";
 
 const app = document.querySelector<HTMLElement>("#app")!;
-const messages: Record<PopupAction, string> = {
+const messages: Record<PopupAction, Exclude<BackgroundMessage["type"], "SET_ENABLED">> = {
   login: "LOGIN", open_settings: "OPEN_SETTINGS", resume: "RESUME",
   switch_managed: "SWITCH_TO_MANAGED", retry: "SYNC", retry_local: "RETRY_LOCAL",
   update: "CHECK_EXTENSION_UPDATE", fix_permissions: "OPEN_EXTENSION_SETTINGS", manual_login: "OPEN_SCHOOL_MANUAL",
@@ -126,7 +126,7 @@ async function checkState(): Promise<void> {
   catch { /* The next state read exposes worker failure without replacing useful state. */ }
   finally { if (!signal.aborted) checkPending = false; }
 }
-async function runAction(message: Record<string, unknown>, heading: string, checked = view.switchChecked): Promise<void> {
+async function runAction(message: BackgroundMessage, heading: string, checked = view.switchChecked): Promise<void> {
   if (!active || actionPending) return;
   actionPending = true;
   readRetry = false;

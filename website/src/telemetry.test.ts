@@ -38,7 +38,11 @@ beforeEach(() => {
 });
 
 describe("QuickLogin website telemetry boundary", () => {
-  it("initializes recording only for the production website and public token", async () => {
+  it.each([
+    [undefined, "https://p.cqu.moe"],
+    [" https://proxy.example.test ", "https://proxy.example.test"],
+  ])("initializes recording only for the production website and public token (host %s)", async (configuredHost, expectedHost) => {
+    vi.stubEnv("VITE_POSTHOG_HOST", configuredHost);
     vi.stubEnv("VITE_POSTHOG_PROJECT_TOKEN", "public-project-token");
     vi.stubEnv("VITE_POSTHOG_ALLOW_NON_PRODUCTION", "true");
     const { initializeWebsiteTelemetry } = await import("./telemetry");
@@ -52,8 +56,8 @@ describe("QuickLogin website telemetry boundary", () => {
     const client = initializedClients[0]!;
     expect(client.token).toBe("public-project-token");
     expect(client.config).toMatchObject({
-      api_host: "https://p.cqu.moe",
-      asset_host: "https://p.cqu.moe",
+      api_host: expectedHost,
+      asset_host: expectedHost,
       autocapture: false,
       capture_pageview: false,
       capture_pageleave: false,

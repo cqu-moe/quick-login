@@ -4,7 +4,7 @@ import { readySnapshot, response, receipt } from "../test/protocol-fixtures";
 import { readLocalState, updateLocalState } from "./storage";
 import { sync, setEnabled } from "./sync";
 import { handleMessage } from "./messages";
-import { derivePopupView } from "../popup/view-model";
+import { derivePopupView } from "../shared/popup-view";
 import { handleExternalMessage } from "./external";
 import { SYNC_ALARM } from "../shared/config";
 import type { ReconcileRequest } from "../shared/protocol-v3.generated";

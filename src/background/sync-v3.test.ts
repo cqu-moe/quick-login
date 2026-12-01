@@ -1,17 +1,23 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { derivePresentation } from "../shared/protocol-v3.generated";
 import { applyEnvelope, clearOwnedCookies } from "./cookie-store";
-import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installChromeFake } from "../test/chrome-fake";
 import { snapshot, readySnapshot, envelope, receipt } from "../test/protocol-fixtures";
 import { initialLocalState, LOCAL_STATE_KEY, readLocalState, updateLocalState } from "./storage";
-import { setEnabled, setEnvelopeWriter, sync, switchToManagedOnce } from "./sync";
+import { setEnabled, sync, switchToManagedOnce } from "./sync";
 import { JOURNAL_KEY } from "./cookie-journal";
 import { observeSchoolLogin } from "./school-recovery";
 import { handleContentMessage, handleMessage } from "./messages";
-import { derivePopupView, type PopupInput } from "../popup/view-model";
+import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import * as api from "./api-v3";
-import * as telemetry from "../shared/posthog";
+import { localCookieState } from "./local-report";
+import * as telemetry from "./posthog";
 import type { DeviceSnapshot, OperationResponse } from "../shared/protocol-v3.generated";
+
+vi.mock("./cookie-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./cookie-store")>();
+  return { ...actual, applyEnvelope: vi.fn(actual.applyEnvelope) };
+});
 
 function operationResponse(value: DeviceSnapshot): OperationResponse {
   return {
@@ -27,6 +33,7 @@ let fake: ReturnType<typeof installChromeFake>;
 
 beforeEach(async () => {
   fake = installChromeFake();
+  vi.mocked(applyEnvelope).mockReset();
   vi.spyOn(telemetry, "captureQuickloginOperation").mockImplementation(() => undefined);
   await chrome.storage.local.set({ [LOCAL_STATE_KEY]: {
     ...initialLocalState(), deviceId: "device-a", serverGeneration: 4, enabledIntent: true,
@@ -45,7 +52,6 @@ beforeEach(async () => {
 });
 
 it("finishes a real cookie write and its pending ACK before applying a downloaded extension update", async () => {
-  setEnvelopeWriter(applyEnvelope);
   let finishAck!: () => void;
   const gate = new Promise<void>(resolve => { finishAck = resolve; });
   const acknowledge = vi.mocked(api.acknowledge).getMockImplementation()!;
@@ -74,7 +80,6 @@ it.each(["new-session", "school-form", "explicit-switch"])("does not let a prior
   const first = envelope();
   first.cookies.push({ ...first.cookies[0], name: "SESSION", value: "initial-auxiliary" });
   vi.mocked(api.exportSession).mockResolvedValue(first);
-  setEnvelopeWriter(applyEnvelope);
   await sync("startup");
   await chrome.cookies.set({ url: "https://sso.cqu.edu.cn/", name: "SESSION", path: "/",
     value: "locally-rotated", secure: true, httpOnly: true, sameSite: "lax" });
@@ -138,7 +143,6 @@ describe("routine cookie continuity", () => {
       return { accepted: true, exportId: applied.exportId, acceptedTuple: applied, reportEpoch: local.reportEpoch,
         clientReportSeq: local.clientReportSeq, receivedAt: Date.now(), reasonCode: null, snapshot: readySnapshot() };
     });
-    setEnvelopeWriter(applyEnvelope);
   });
 
   it.each([
@@ -173,7 +177,7 @@ describe("routine cookie continuity", () => {
       expect(derivePopupView(await handleMessage({ type: "GET_UI_STATE" }) as PopupInput).heading).toBe("已就绪");
       expect(await readLocalState()).toMatchObject({ localWriteState: "ready", appliedVersion: 7, pendingAck: false,
         receipt: { ...written.receipt, result: "applied", verifiedAt: expect.any(Number) }, managed: written.managed });
-      expect(api.localCookieState(await readLocalState())).toBe("applied");
+      expect(localCookieState(await readLocalState())).toBe("applied");
       expect(writes).not.toHaveBeenCalled();
       expect(api.exportSession).toHaveBeenCalledTimes(exports);
       expect(api.acknowledge).toHaveBeenCalledTimes(acknowledgments + (previous === "acknowledged" ? 0 : 1));
@@ -243,7 +247,7 @@ it("records sync failures with a bounded code and duration", async () => {
 });
 
 it("records a manual Cookie write as unverified without a second sync success", async () => {
-  setEnvelopeWriter(vi.fn().mockResolvedValue("applied"));
+  vi.mocked(applyEnvelope).mockResolvedValue("applied");
   await sync("user_retry");
 
   expect(telemetry.captureQuickloginOperation).toHaveBeenCalledWith("cookie_apply", {
@@ -258,7 +262,7 @@ it("records a manual Cookie write as unverified without a second sync success", 
 });
 
 it("records a failed Cookie write without relabeling it as sync failure", async () => {
-  setEnvelopeWriter(vi.fn().mockRejectedValue(Object.assign(new Error("write failed"), { code: "LOCAL_WRITE_FAILED" })));
+  vi.mocked(applyEnvelope).mockRejectedValue(Object.assign(new Error("write failed"), { code: "LOCAL_WRITE_FAILED" }));
   await sync("alarm");
 
   expect(telemetry.captureQuickloginOperation).toHaveBeenCalledWith("cookie_apply", {
@@ -287,7 +291,7 @@ it("applies and acknowledges the exact current generation even when the session 
     return { accepted:true, exportId:applied.exportId,acceptedTuple:applied, reportEpoch:local.reportEpoch,
       clientReportSeq:local.clientReportSeq,receivedAt:Date.now(),reasonCode:null,snapshot:remote };
   });
-  const writer = vi.fn().mockResolvedValue("applied"); setEnvelopeWriter(writer);
+  const writer = vi.mocked(applyEnvelope).mockResolvedValue("applied");
   await sync("alarm");
   expect(writer).toHaveBeenCalledOnce();
   expect(api.acknowledge).toHaveBeenCalledWith(expect.objectContaining({ generation:5, sessionVersion:7, result:"applied" }));
@@ -303,7 +307,7 @@ it("sends a real retry operation for recoverable cloud failure", async () => {
 });
 
 it("does not acknowledge a cancelled cookie writer", async () => {
-  setEnvelopeWriter(vi.fn().mockResolvedValue("cancelled"));
+  vi.mocked(applyEnvelope).mockResolvedValue("cancelled");
   await sync("startup");
   expect(api.exportSession).toHaveBeenCalledOnce();
   expect(api.acknowledge).not.toHaveBeenCalled();
@@ -311,7 +315,7 @@ it("does not acknowledge a cancelled cookie writer", async () => {
 });
 
 it("does not accept an ACK for another export or report request",async()=>{
-  setEnvelopeWriter(vi.fn().mockResolvedValue("applied"));
+  vi.mocked(applyEnvelope).mockResolvedValue("applied");
   vi.mocked(api.acknowledge).mockImplementation(async(applied)=>({accepted:true,exportId:"another-export",
     acceptedTuple:applied,reportEpoch:"another-epoch",clientReportSeq:999,receivedAt:Date.now(),reasonCode:null,snapshot:snapshot()}));
   await sync("startup");
@@ -319,7 +323,7 @@ it("does not accept an ACK for another export or report request",async()=>{
 });
 
 it("coalesces concurrent background requests", async () => {
-  const writer = vi.fn().mockResolvedValue("applied"); setEnvelopeWriter(writer);
+  const writer = vi.mocked(applyEnvelope).mockResolvedValue("applied");
   await Promise.all(Array.from({length:10}, () => sync("alarm")));
   expect(api.reconcile).toHaveBeenCalledOnce();
   expect(writer).toHaveBeenCalledOnce();
@@ -328,7 +332,7 @@ it("coalesces concurrent background requests", async () => {
 it("discards an export completing after a local cancellation", async () => {
   let release!: (value: ReturnType<typeof envelope>) => void;
   vi.mocked(api.exportSession).mockImplementation(() => new Promise((resolve) => { release=resolve; }));
-  const writer=vi.fn().mockResolvedValue("applied"); setEnvelopeWriter(writer);
+  const writer=vi.mocked(applyEnvelope).mockResolvedValue("applied");
   const running=sync("alarm");
   await vi.waitFor(() => expect(api.exportSession).toHaveBeenCalledOnce());
   await updateLocalState((state) => ({ ...state,enabledIntent:false,localGeneration:state.localGeneration+1 }));
@@ -389,7 +393,7 @@ it("schedules a background check while a durable server operation runs", async (
 
 it("explicit retry observes current state despite an older persisted network wait", async () => {
   await updateLocalState((state) => ({ ...state,nextAttemptAt:Date.now()+60_000 }));
-  setEnvelopeWriter(vi.fn().mockResolvedValue("applied"));
+  vi.mocked(applyEnvelope).mockResolvedValue("applied");
   await sync("user_retry");
   expect(api.reconcile).toHaveBeenCalledOnce();
 });
@@ -413,7 +417,6 @@ it.each([
 it("rejects school-page switch commands while preserving explicit popup consent", async () => {
   await chrome.cookies.set({url:"https://sso.cqu.edu.cn/",name:"SOURCEID_TGC",value:"synthetic-foreign",path:"/",secure:true});
   await updateLocalState(s=>({...s,localWriteState:"foreign_session"}));
-  setEnvelopeWriter(applyEnvelope);
   const before = await readLocalState();
   for (const path of ["/login", "/authserver/login"]) {
     await expect(handleContentMessage({type:"SWITCH_TO_MANAGED"} as never, {
@@ -440,7 +443,7 @@ it("keeps a confirmed switch when reconciliation advances only the cloud session
   const remote=snapshot(); remote.versions.sessionVersion+=1;
   vi.mocked(api.reconcile).mockResolvedValue({ centralUserId: "central-user-a", snapshot:remote,receiptAck:null });
   vi.mocked(api.exportSession).mockResolvedValue({...envelope(),sessionVersion:remote.versions.sessionVersion});
-  const writer=vi.fn().mockResolvedValue("applied");setEnvelopeWriter(writer);
+  const writer=vi.mocked(applyEnvelope).mockResolvedValue("applied");
   await switchToManagedOnce();
   await sync("popup");
   expect(writer).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({allowForeignOnce:true}));
@@ -450,7 +453,7 @@ it("keeps the switch through cloud preparation until the next alarm can apply co
   await updateLocalState(s=>({...s,localWriteState:"foreign_session"}));
   const preparing=snapshot();preparing.cloud.state="logging_in";preparing.capabilities.canExport=false;
   vi.mocked(api.reconcile).mockResolvedValueOnce({ centralUserId: "central-user-a", snapshot:preparing,receiptAck:null });
-  const writer=vi.fn().mockResolvedValue("applied");setEnvelopeWriter(writer);
+  const writer=vi.mocked(applyEnvelope).mockResolvedValue("applied");
   await switchToManagedOnce();
   await sync("popup");
   expect(api.operate).not.toHaveBeenCalled();
@@ -472,7 +475,7 @@ it.each(["disable", "manual", "reauthorize", "binding", "expire"])("cancels pend
     managedSwitch:kind==="expire"&&s.managedSwitch?{...s.managedSwitch,expiresAt:0}:s.managedSwitch,
   }));
   if(kind==="binding") {const remote=snapshot();remote.versions.bindingEpoch=4;vi.mocked(api.reconcile).mockResolvedValue({ centralUserId: "central-user-a", snapshot:remote,receiptAck:null });}
-  const writer=vi.fn().mockResolvedValue("foreign_session");setEnvelopeWriter(writer);
+  const writer=vi.mocked(applyEnvelope).mockResolvedValue("foreign_session");
   await sync("alarm");
   expect(writer.mock.calls.every(([,options])=>!options.allowForeignOnce)).toBe(true);
   expect((await readLocalState()).managedSwitch).toBeNull();
@@ -488,7 +491,6 @@ it.each(["unchanged", "value", "additional-path", "additional-domain", "attribut
     preparing.cloud.state = "logging_in";
     preparing.capabilities.canExport = false;
     vi.mocked(api.reconcile).mockResolvedValueOnce({ centralUserId: "central-user-a", snapshot: preparing, receiptAck: null });
-    setEnvelopeWriter(applyEnvelope);
     await switchToManagedOnce();
     await sync("popup");
     const originalSet = chrome.cookies.set.bind(chrome.cookies);
@@ -532,7 +534,6 @@ it.each(["unchanged", "value", "additional-path", "additional-domain", "attribut
 it("requires new consent after the first replacement write fails", async () => {
   await chrome.cookies.set({ url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", value: "consented-session", path: "/", storeId: "0" });
   await updateLocalState(state => ({ ...state, localWriteState: "foreign_session" }));
-  setEnvelopeWriter(applyEnvelope);
   const writes = vi.spyOn(chrome.cookies, "set").mockRejectedValueOnce(new Error("write failed"));
   await switchToManagedOnce();
   await sync("popup");
@@ -556,7 +557,6 @@ it("preserves a new manual session that appears between replacement writes", asy
   const exported = envelope();
   exported.cookies.unshift({ ...exported.cookies[0], name: "SESSION", value: "managed-auxiliary" });
   vi.mocked(api.exportSession).mockResolvedValue(exported);
-  setEnvelopeWriter(applyEnvelope);
   const originalSet = chrome.cookies.set.bind(chrome.cookies);
   const writes = vi.spyOn(chrome.cookies, "set").mockImplementation(async details => {
     const written = await originalSet(details);
@@ -576,7 +576,6 @@ it.each(["path", "domain"])("detects a new TGC %s appearing during the final rep
   const foreign = { url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", value: "consented-session", path: "/", storeId: "0" };
   await chrome.cookies.set(foreign);
   const previous = { ...fake.getCookie("SOURCEID_TGC")! };
-  setEnvelopeWriter(applyEnvelope);
   const originalSet = chrome.cookies.set.bind(chrome.cookies);
   let added = false;
   vi.spyOn(chrome.cookies, "set").mockImplementation(async details => {
@@ -597,8 +596,9 @@ it.each(["path", "domain"])("detects a new TGC %s appearing during the final rep
 it("consumes replacement consent once through the actual cookie writer", async () => {
   await chrome.cookies.set({url:"https://sso.cqu.edu.cn/",name:"SOURCEID_TGC",value:"synthetic-foreign",path:"/",storeId:"0"});
   await updateLocalState(s=>({...s,localWriteState:"foreign_session"}));
-  setEnvelopeWriter(async (value,options) => {
-    const result=await applyEnvelope(value,options);
+  const actual = await vi.importActual<typeof import("./cookie-store")>("./cookie-store");
+  vi.mocked(applyEnvelope).mockImplementationOnce(async (value,options) => {
+    const result=await actual.applyEnvelope(value,options);
     expect((await readLocalState()).managedSwitch).toBeNull();
     return result;
   });
@@ -625,14 +625,14 @@ it("resumes a confirmed pending switch after the background module restarts", as
   vi.spyOn(freshApi,"capabilities").mockResolvedValue({protocolVersion:3,supportedProtocolVersions:[3],minExtensionVersion:"0.2.0",serverBuild:"test",features:{reconcile:true,operations:true,receipts:true,overview:true}});
   vi.spyOn(freshApi,"reconcile").mockResolvedValue({ centralUserId: "central-user-a", snapshot:snapshot(),receiptAck:null });
   vi.spyOn(freshApi,"exportSession").mockResolvedValue(envelope());
-  const writer=vi.fn().mockResolvedValue("foreign_session");freshSync.setEnvelopeWriter(writer);
+  const freshCookieStore = await import("./cookie-store");
+  const writer=vi.mocked(freshCookieStore.applyEnvelope).mockResolvedValue("foreign_session");
   await freshSync.sync("startup");
   expect(writer).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({allowForeignOnce:true}));
 });
 
 
 it.each([false,true])("does not turn an acknowledged receipt into pending during background verification (pending=%s)", async pending => {
-  setEnvelopeWriter(applyEnvelope);
   await sync("startup");
   await updateLocalState(s=>({...s,snapshot:readySnapshot(),pendingAck:pending,receipt:receipt(),localWriteState:"ready"}));
   let release!: () => void;
@@ -650,7 +650,6 @@ it.each([false,true])("does not turn an acknowledged receipt into pending during
 });
 
 it("re-exports when the server rejects a previously acknowledged receipt", async () => {
-  setEnvelopeWriter(applyEnvelope);
   await sync("startup");
   await updateLocalState(s=>({...s,snapshot:readySnapshot(),pendingAck:false}));
   vi.mocked(api.exportSession).mockClear();

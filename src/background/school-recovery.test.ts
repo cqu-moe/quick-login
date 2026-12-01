@@ -3,12 +3,12 @@ import { installChromeFake } from "../test/chrome-fake";
 import { readySnapshot as snapshot, envelope } from "../test/protocol-fixtures";
 import { initialLocalState, LOCAL_STATE_KEY, readLocalState, updateLocalState } from "./storage";
 import { handleContentMessage, handleMessage } from "./messages";
-import { sync, setEnvelopeWriter, retryAutomaticNow, setEnabled } from "./sync";
-import { applyEnvelope, clearOwnedCookies } from "./cookie-store";
+import { sync, retryAutomaticNow, setEnabled } from "./sync";
+import { clearOwnedCookies } from "./cookie-store";
 import * as cookieStore from "./cookie-store";
-import { derivePopupView, type PopupInput } from "../popup/view-model";
+import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import * as api from "./api-v3";
-import * as telemetry from "../shared/posthog";
+import * as telemetry from "./posthog";
 import { observeSchoolLogin, onSchoolTabUpdated } from "./school-recovery";
 import type { DeviceSnapshot, ExportEnvelope, OperationResponse } from "../shared/protocol-v3.generated";
 
@@ -56,7 +56,6 @@ function publishNewSession(sessionVersion = 8, auxiliaryCookies: ExportEnvelope[
 
 beforeEach(async () => {
   fake = installChromeFake();
-  setEnvelopeWriter(applyEnvelope);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-10-15T01:30:00Z"));
   vi.spyOn(telemetry, "captureQuickloginOperation").mockImplementation(() => undefined);

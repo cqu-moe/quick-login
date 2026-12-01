@@ -1,4 +1,4 @@
-const LOGIN_PATHS = new Set(["/login", "/authserver/login"]);
+import { isSchoolLoginUrl } from "../shared/school-login";
 
 function visible(element: HTMLElement): boolean {
   for (let current: HTMLElement | null = element; current; current = current.parentElement) {
@@ -29,8 +29,7 @@ function currentQrLoginShell(document: Document): boolean {
 }
 
 export function detectLoginForm(document: Document, url: URL): boolean {
-  if (url.protocol !== "https:" || url.hostname !== "sso.cqu.edu.cn" ||
-      !LOGIN_PATHS.has(url.pathname)) return false;
+  if (!isSchoolLoginUrl(url)) return false;
   for (const form of document.querySelectorAll("form")) {
     if (!(form instanceof HTMLFormElement) || !visible(form)) continue;
     const username = form.querySelector<HTMLInputElement>(

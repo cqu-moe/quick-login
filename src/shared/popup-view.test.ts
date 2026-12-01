@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { derivePopupView, type PopupInput } from "./view-model";
+import { derivePopupView, type PopupInput } from "./popup-view";
 import { readySnapshot, receipt } from "../test/protocol-fixtures";
 
 const input=(): PopupInput => ({ snapshot:readySnapshot(),local:{authorization:"authorized",enabledIntent:true,
