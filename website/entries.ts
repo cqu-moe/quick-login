@@ -1,6 +1,4 @@
-// Standalone production pages, relative to website/. The only source of Vite build
-// inputs and of the website checker's expected output. header.html and footer.html
-// are partials inlined into every page and must never be listed or built alone.
+// Standalone Vite pages relative to website/. Header and footer are inlined partials.
 export const pages = [
   "index.html",
   "popup-preview.html",

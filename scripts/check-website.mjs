@@ -34,6 +34,7 @@ for (const name of distFiles) {
 }
 
 const built = distFiles.filter((name) => name.endsWith(".html")).sort();
+assert.ok(built.includes("404.html"), "Wrangler's 404-page handling requires website/dist/404.html");
 // Every declared entry must have been emitted, and nothing else may be emitted as a page.
 assert.deepEqual(
   built.filter((path) => !pages.includes(path)),
