@@ -8,9 +8,9 @@ import { setEnabled, setEnvelopeWriter, sync, switchToManagedOnce } from "./sync
 import { JOURNAL_KEY } from "./cookie-journal";
 import { observeSchoolLogin } from "./school-recovery";
 import { handleContentMessage, handleMessage } from "./messages";
-import { derivePopupView, type PopupInput } from "../popup/view-model";
+import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import * as api from "./api-v3";
-import * as telemetry from "../shared/posthog";
+import * as telemetry from "./posthog";
 import type { DeviceSnapshot, OperationResponse } from "../shared/protocol-v3.generated";
 
 function operationResponse(value: DeviceSnapshot): OperationResponse {

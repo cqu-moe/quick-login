@@ -7,7 +7,7 @@ import {
   captureQuickloginOperation,
   durationFrom,
   telemetryErrorCode,
-} from "../shared/posthog";
+} from "./posthog";
 
 const TOKENS_KEY = "quicklogin.tokens";
 const PENDING_KEY = "quicklogin.pkce";

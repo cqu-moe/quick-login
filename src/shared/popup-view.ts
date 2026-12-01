@@ -1,4 +1,4 @@
-import { derivePresentation, type DeviceSnapshot, type LocalPresentation, type ReasonCode, type ActionTarget } from "../shared/protocol-v3.generated";
+import { derivePresentation, type DeviceSnapshot, type LocalPresentation, type ReasonCode, type ActionTarget } from "./protocol-v3.generated";
 
 export type PopupAction = "login" | "open_settings" | "resume" | "switch_managed" | "retry" | "retry_local" | "update" | "fix_permissions" | "manual_login";
 export const ACTION_LABELS: Record<PopupAction, string> = {

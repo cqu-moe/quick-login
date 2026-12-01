@@ -9,12 +9,12 @@ import {
   sync,
 } from "./sync";
 import { readLocalState } from "./storage";
-import { CONTENT_MESSAGE_TYPES, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
+import { CONTENT_MESSAGE_TYPES, type BackgroundMessage, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
 import { config } from "../shared/config";
 import { localCookieState } from "./api-v3";
 import { hasManagedSwitch } from "./cookie-store";
 import { recordFailure } from "./sync";
-import { derivePopupView, type PopupInput } from "../popup/view-model";
+import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import type { LocalState } from "../shared/contracts";
 import { navigateRecoveredPage, observeSchoolLogin } from "./school-recovery";
 import { derivePresentation } from "../shared/protocol-v3.generated";
@@ -24,22 +24,7 @@ import {
   durationFrom,
   telemetryErrorCode,
   type QuickLoginOperation,
-} from "../shared/posthog";
-
-export type BackgroundMessage =
-  | { type: "SYNC" }
-  | { type: "CHECK_STATE" }
-  | { type: "RETRY_LOCAL" }
-  | { type: "OPEN_EXTENSION_SETTINGS" }
-  | { type: "CHECK_EXTENSION_UPDATE" }
-  | { type: "OPEN_SCHOOL_MANUAL" }
-  | { type: "LOGIN" }
-  | { type: "SET_ENABLED"; enabled: boolean }
-  | { type: "ENTER_MANUAL" }
-  | { type: "RESUME" }
-  | { type: "SWITCH_TO_MANAGED" }
-  | { type: "OPEN_SETTINGS" }
-  | { type: "GET_UI_STATE" };
+} from "./posthog";
 
 const loginFormFlights = new Map<string, Promise<LoginRecoveryResult>>();
 

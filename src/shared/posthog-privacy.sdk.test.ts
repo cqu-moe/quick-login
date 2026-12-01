@@ -150,7 +150,7 @@ describe("real posthog-js event sanitization", () => {
     });
     const { initialLocalState, LOCAL_STATE_KEY } = await import("../background/storage");
     const { clearDeviceAuthorization } = await import("../background/auth");
-    const { captureQuickloginOperation: capture } = await import("./posthog");
+    const { captureQuickloginOperation: capture } = await import("../background/posthog");
     const localState = { ...initialLocalState(), installationId: "installation-a", deviceId: "device-a", authorization: "authorized" };
     await chrome.storage.local.set({ [LOCAL_STATE_KEY]: { ...localState, centralUserId: "central-user-a" } });
     capture("sync", { outcome: "success", trigger: "user", durationMs: 1 });

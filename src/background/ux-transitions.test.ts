@@ -4,9 +4,9 @@ import { snapshot, response, receipt } from "../test/protocol-fixtures";
 import { readLocalState, updateLocalState } from "../background/storage";
 import { handleMessage } from "../background/messages";
 import { sync } from "../background/sync";
-import { derivePopupView, type PopupInput } from "../popup/view-model";
+import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import * as auth from "../background/auth";
-import * as telemetry from "../shared/posthog";
+import * as telemetry from "./posthog";
 import type { DeviceSnapshot } from "../shared/protocol-v3.generated";
 
 beforeEach(() => {

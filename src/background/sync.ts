@@ -11,7 +11,7 @@ import {
   durationFrom,
   telemetryTrigger,
   telemetryErrorCode,
-} from "../shared/posthog";
+} from "./posthog";
 
 export type SyncReason = "alarm" | "startup" | "network" | "enable" | "login_form" | "user_retry" | "popup";
 type SyncRunResult = {

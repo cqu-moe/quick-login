@@ -5,7 +5,7 @@ import { readLocalState, updateLocalState } from "./storage";
 import { setEnabled } from "./sync";
 import * as auth from "./auth";
 import * as sync from "./sync";
-import * as telemetry from "../shared/posthog";
+import * as telemetry from "./posthog";
 beforeEach(()=>installChromeFake());
 it("does not enable after the user closes while login is still pending",async()=>{
   let finish!:()=>void;

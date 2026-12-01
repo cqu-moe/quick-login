@@ -2,8 +2,8 @@ import { configureTrustedStorage, LOCAL_STATE_KEY, readLocalState } from "./stor
 import { forgetSchoolPage, notifySchoolPages, onSchoolTabUpdated } from "./school-recovery";
 import type { LocalState } from "../shared/contracts";
 import { SYNC_ALARM, SYNC_PERIOD_MINUTES } from "../shared/config";
-import { handleContentMessage, handleMessage, type BackgroundMessage } from "./messages";
-import type { ContentMessage, LoginRecoveryResult } from "../shared/messages";
+import { handleContentMessage, handleMessage } from "./messages";
+import type { BackgroundMessage, ContentMessage, LoginRecoveryResult } from "../shared/messages";
 import { sync } from "./sync";
 import { applyEnvelope, recoverInterruptedWrite } from "./cookie-store";
 import { setEnvelopeWriter } from "./sync";

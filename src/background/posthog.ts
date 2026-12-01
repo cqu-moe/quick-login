@@ -1,8 +1,8 @@
 import { PostHog } from "posthog-js/dist/module.no-external";
-export { sanitizePostHogEvent, telemetryErrorCode } from "./posthog-privacy";
-import { sanitizePostHogEvent } from "./posthog-privacy";
-import { readLocalState } from "../background/storage";
-import type { LocalState } from "./contracts";
+export { sanitizePostHogEvent, telemetryErrorCode } from "../shared/posthog-privacy";
+import { sanitizePostHogEvent } from "../shared/posthog-privacy";
+import { readLocalState } from "./storage";
+import type { LocalState } from "../shared/contracts";
 
 export type QuickLoginOperation =
   | "connect"

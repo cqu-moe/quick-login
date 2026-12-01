@@ -2,10 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installChromeFake } from "../test/chrome-fake";
 import { snapshot } from "../test/protocol-fixtures";
 import { readLocalState, updateLocalState } from "../background/storage";
-import { handleMessage, type BackgroundMessage } from "../background/messages";
+import type { BackgroundMessage } from "../shared/messages";
+import { handleMessage } from "../background/messages";
 import { sync } from "../background/sync";
 import * as api from "../background/api-v3";
-import * as telemetry from "../shared/posthog";
+import * as telemetry from "../background/posthog";
 
 beforeEach(() => {
   vi.resetModules();

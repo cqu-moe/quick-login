@@ -6,7 +6,7 @@ import { handleContentMessage } from "../background/messages";
 import { renderStatusBanner } from "../content/status-banner";
 import { sync } from "../background/sync";
 import * as api from "../background/api-v3";
-import * as telemetry from "../shared/posthog";
+import * as telemetry from "./posthog";
 
 const sender = {
   id: "test-extension",

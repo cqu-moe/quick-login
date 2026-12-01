@@ -1,4 +1,4 @@
-export type ExtensionUpdateStatus = chrome.runtime.RequestUpdateCheckResult["status"] | "failed" | "manual_update";
+import type { ExtensionUpdateStatus } from "../shared/messages";
 
 const LAST_CHECK_KEY = "quicklogin.updateCheckAt";
 const CHECK_INTERVAL_MS = 5 * 60_000;
