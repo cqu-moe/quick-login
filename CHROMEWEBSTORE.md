@@ -86,7 +86,7 @@ CQU 快捷登录为重庆大学统一认证同步登录状态，减少打开学�
 
 远程代码字段草稿：No. All executable JavaScript, including the analytics library, is bundled in the extension package. Remote requests exchange authorization/session data and diagnostics, not executable scripts. Remote dependency loading, surveys, session recording and remote feature flags are disabled in the analytics configuration.
 
-商店包通过 scripts/package-webstore.py 从 dist 生成，仅移除 canary 公钥字段；ZIP 内容、版本、来源提交和 CRC 在上传前核验。
+商店包的转换逻辑在 `scripts/package_webstore.py`：从 canary ZIP 生成商店 ZIP，仅移除 manifest 的 canary 公钥字段，其余运行文件逐字节保留；输出目录为 `<output>/<sourceCommit>/`，内含 `cqu-quicklogin-<version>-webstore.zip` 与 `package.json`，并在转换时校验版本、来源提交、图标尺寸和 CRC。本地 CLI `python3 scripts/package-webstore.py [--output releases/webstore]` 要求工作树已提交，先运行 `pnpm run check:package`，再从 `dist/` 确定性归档并调用同一转换逻辑，stdout 输出含 `path` 的 JSON 记录。自动 CD 的 `scripts/prepare_webstore.py` 从私有 R2 读取已验证的 Canary，重建比对后调用同一转换函数，不经过本地 CLI。
 
 自动 CD 从私有 R2 已验证的 Canary 包生成商店包，使用专用 RSA 密钥签名 CRX3 后上传。已授权自动送审和获批后发布；存在待审版本时等待，并在后续检查中只提交最新候选。认证、签名配置和拒审处理见 [商店 CD 运维](docs/operations/quicklogin-webstore-cd.md)。签名密钥由用户自行生成和配置。
 

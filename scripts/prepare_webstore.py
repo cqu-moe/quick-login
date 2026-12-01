@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Prepare a Chrome Web Store package from the published Canary release."""
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,14 +11,7 @@ from urllib.parse import urlparse
 import zipfile
 
 from release import CHANNEL_KEY, archive_directory, git, s3_get, validate_record, verify_package
-
-
-_spec = importlib.util.spec_from_file_location(
-    "package_webstore", Path(__file__).with_name("package-webstore.py")
-)
-_package_webstore = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_package_webstore)
-write_webstore = _package_webstore.write_webstore
+from package_webstore import write_webstore
 
 
 def rebuild_canary(repo, record, directory):

@@ -1,9 +1,11 @@
 import base64
+import contextlib
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -188,6 +190,32 @@ class PrepareWebstoreTests(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 1)
                 self.assertIn("Canary ZIP differs from the trusted Git build", stderr.getvalue())
                 self.assertFalse(output.exists())
+
+    def test_local_cli_packages_committed_dist_and_reports_metadata(self):
+        repo = self.root / "local-repo"
+        (repo / "scripts").mkdir(parents=True)
+        for name in ("package-webstore.py", "package_webstore.py", "release.py"):
+            (repo / "scripts" / name).write_bytes(Path(__file__).with_name(name).read_bytes())
+        (repo / "dist").mkdir()
+        for name in ("background.js", "icon.png", "build-info.json", "manifest.json"):
+            (repo / "dist" / name).write_bytes((self.root / "dist" / name).read_bytes())
+        output = repo / "out"
+        stdout = io.StringIO()
+        def git(root, *args):
+            return COMMIT if args[0] == "rev-parse" else ""
+        with patch.object(sys, "path", [str(repo / "scripts"), *sys.path]), patch.object(
+                sys, "argv", ["package-webstore.py", "--output", str(output)]), patch(
+                "package_webstore.git", side_effect=git), patch(
+                "package_webstore.subprocess.run") as check, contextlib.redirect_stdout(stdout):
+            runpy.run_path(str(repo / "scripts" / "package-webstore.py"), run_name="__main__")
+        check.assert_called_once_with(["pnpm", "run", "check:package"], cwd=repo.resolve(), check=True)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["sourceCommit"], COMMIT)
+        self.assertEqual(result["filename"], "cqu-quicklogin-0.4.9-webstore.zip")
+        output = output.resolve()
+        self.assertEqual(result["path"], str(output / COMMIT / result["filename"]))
+        self.assertEqual(json.loads((output / COMMIT / "package.json").read_text()),
+                         {key: value for key, value in result.items() if key != "path"})
 
 
 class RebuildCanaryTests(unittest.TestCase):
