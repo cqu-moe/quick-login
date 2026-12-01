@@ -1,7 +1,8 @@
 import { defineConfig } from "vite";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { publicAssetsOnly } from "../scripts/vite-public-assets";
 import { releaseContent } from "./releases.ts";
 import { pages } from "./entries.ts";
 const root = import.meta.dirname;
@@ -12,15 +13,7 @@ export default defineConfig({
   define: { __QUICKLOGIN_WEBSITE_RELEASE__: JSON.stringify(`${JSON.parse(readFileSync(resolve(root, "../package.json"), "utf8")).version}+${sourceCommit}`) },
   appType: "mpa",
   plugins: [
-    {
-      name: "website-public-assets",
-      configResolved({ publicDir }) {
-        if (!publicDir || !existsSync(publicDir)) return;
-        const entry = readdirSync(publicDir, { recursive: true, encoding: "utf8" })
-          .find(file => /\.(?:[cm]?js|html?)$/i.test(file));
-        if (entry) throw new Error(`Move ${entry} out of public so Vite can build and check the entry`);
-      },
-    },
+    publicAssetsOnly,
     {
       name: "release-notes",
       transformIndexHtml(html) { return html.replace("<!-- release-entries -->", releases.html); },
