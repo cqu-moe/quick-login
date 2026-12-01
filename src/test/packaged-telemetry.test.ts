@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
@@ -20,6 +20,14 @@ it.each([
     encoding: "utf8", env: { ...process.env, NODE_ENV: "production", VITE_POSTHOG_PROJECT_TOKEN: token, VITE_POSTHOG_HOST: host },
   });
   expect(built.status, built.stderr).toBe(0);
+  // A listener for an unrelated message can be registered after the popup handler.
+  const manifest = JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8"));
+  appendFileSync(join(dist, manifest.background.service_worker), `
+    chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+      if (message.type === "PING") reply("pong");
+      return false;
+    });
+  `);
   function verifyArtifact() {
     const checked = spawnSync(process.execPath, ["scripts/check-package.mjs", dist], { encoding: "utf8" });
     expect(checked.status, checked.stderr).toBe(error ? 1 : 0);
