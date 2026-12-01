@@ -1,17 +1,20 @@
 // @vitest-environment node
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
-import { BuildEnvironment, createIdResolver, parseSync, resolveConfig, Visitor } from "vite";
+import { dirname, join, posix, relative, sep } from "node:path";
+import { API, type Project } from "typescript/unstable/sync";
+import { SyntaxKind } from "typescript/unstable/ast";
+import { isStringLiteral } from "typescript/unstable/ast/is";
+import { BuildEnvironment, createIdResolver, parseSync, resolveConfig, transformWithOxc, Visitor } from "vite";
 import { expect, it } from "vitest";
 
-function productionFiles(root: string): string[] {
-  return readdirSync(root, { recursive: true, encoding: "utf8" })
-    .map(name => posix.join(root, name.split(sep).join("/")))
-    .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !file.endsWith(".d.ts") &&
+function productionFiles(root: string, directory: string): string[] {
+  return readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
+    .map(name => posix.join(directory, name.split(sep).join("/")))
+    .filter(file => /\.[cm]?[jt]sx?$/.test(file) &&
       !file.includes(".test.") && !file.startsWith("src/test/"));
 }
 
-function localImports(file: string, source: string): string[] {
+function runtimeImports(file: string, source: string): string[] {
   const parsed = parseSync(file, source);
   expect(parsed.errors, file).toEqual([]);
   const requests: string[] = [];
@@ -22,7 +25,6 @@ function localImports(file: string, source: string): string[] {
     ImportDeclaration: add,
     ExportAllDeclaration: add,
     ExportNamedDeclaration: add,
-    TSImportType: add,
     MemberExpression({ object, property, computed }) {
       if (object.type === "MetaProperty" && object.meta.name === "import" &&
           !computed && property.type === "Identifier" && property.name === "glob") {
@@ -39,22 +41,50 @@ function localImports(file: string, source: string): string[] {
   return requests;
 }
 
-async function dependencyGraph(root: string, files: string[]): Promise<Map<string, string[]>> {
+// TypeScript sees declarations and imports erased by the browser build.
+function compilerTargets(project: Project, importer: string): string[] {
+  const file = project.program.getSourceFile(importer);
+  if (!file) return [];
+  const imports = file.imports.filter(isStringLiteral).filter(node => node.text.startsWith("."));
+  const symbols = project.checker.getSymbolAtLocation(imports);
+  const targets: string[] = [];
+  for (const [index, symbol] of symbols.entries()) {
+    if (!symbol) throw new Error(`Cannot resolve ${importer} type dependency: ${imports[index].text}`);
+    // Ambient asset declarations describe non-code imports such as CSS.
+    const declaration = symbol.declarations.find(node => node.kind === SyntaxKind.SourceFile);
+    if (declaration) targets.push(declaration.resolve(project)!.getSourceFile().fileName);
+  }
+  return targets;
+}
+
+async function dependencyGraph(root: string, configs: string[]): Promise<Map<string, string[]>> {
   const config = await resolveConfig({ root, configFile: false, envDir: false }, "build");
   const resolveId = createIdResolver(config);
   const environment = new BuildEnvironment("client", config);
+  const compiler = new API({ cwd: root });
   const graph = new Map<string, string[]>();
-  for (const file of files) {
-    const importer = join(root, file);
-    const targets: string[] = [];
-    for (const request of localImports(file, readFileSync(importer, "utf8"))) {
-      const target = await resolveId(environment, request, importer);
-      if (!target) throw new Error(`Cannot resolve ${file} import: ${request}`);
-      targets.push(relative(root, target).split(sep).join("/"));
+  try {
+    const snapshot = compiler.updateSnapshot({ openProjects: configs.map(config => join(root, config)) });
+    for (const project of snapshot.getProjects()) {
+      const directory = relative(root, join(dirname(project.configFileName), "src"));
+      for (const file of productionFiles(root, directory)) {
+        const importer = join(root, file);
+        const targets = compilerTargets(project, importer);
+        if (!/\.d\.[cm]?ts$/.test(file)) {
+          const { code } = await transformWithOxc(readFileSync(importer, "utf8"), importer, { sourcemap: false });
+          for (const request of runtimeImports(file, code)) {
+            const target = await resolveId(environment, request, importer);
+            if (!target) throw new Error(`Cannot resolve ${file} runtime import: ${request}`);
+            targets.push(target);
+          }
+        }
+        graph.set(file, [...new Set(targets.map(target => relative(root, target).split(sep).join("/")))]);
+      }
     }
-    graph.set(file, targets);
+    return graph;
+  } finally {
+    compiler.close();
   }
-  return graph;
 }
 
 function owner(file: string): string {
@@ -79,40 +109,53 @@ function violations(graph: Map<string, string[]>): string[] {
     }
     path.pop();
   }
-  for (const file of graph.keys()) visit(file);
+  for (const file of [...graph.keys()].sort()) visit(file);
   return result;
 }
 
 it("keeps local production imports within their runtime or shared code and free of cycles", async () => {
-  const files = [...productionFiles("src"), ...productionFiles("website/src")];
-  const graph = await dependencyGraph(process.cwd(), files);
+  const graph = await dependencyGraph(process.cwd(), ["tsconfig.json", "website/tsconfig.json"]);
   expect(violations(graph)).toEqual([]);
 });
 
-it("includes type imports, re-exports and lazy modules in the graph", () => {
-  const source = 'import type { T } from "./a"; export * from "./b"; const load = () => import("./c");';
-  expect(localImports("module.ts", source)).toEqual(["./a", "./b", "./c"]);
+it("includes static imports, re-exports and lazy modules in emitted code", () => {
+  const source = 'import "./a"; export * from "./b"; const load = () => import("./c");';
+  expect(runtimeImports("module.ts", source)).toEqual(["./a", "./b", "./c"]);
 });
 
-it("rejects untracked Vite glob imports", () => {
-  expect(() => localImports("src/shared/a.ts", 'export const modules = import.meta.glob("../background/*.ts", { eager: true });'))
-    .toThrow("src/shared/a.ts: use explicit imports");
-});
-
-it("detects a cross-runtime import type that closes a cycle through emitted JS names", async () => {
+it("resolves declarations and browser modules independently when checking boundaries and cycles", async () => {
   const scratch = join(process.cwd(), ".e2e");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "architecture-test-"));
-  const background = "src/background/a.ts", shared = "src/shared/b.ts";
+  const background = "src/background/a.ts", shared = "src/shared/b.ts", types = "src/shared/types.d.ts";
+  const inline = "src/shared/inline.ts", runtime = "src/shared/runtime.ts", js = "src/shared/entry.js";
   try {
-    mkdirSync(join(root, "src/background"), { recursive: true });
-    mkdirSync(join(root, "src/shared"), { recursive: true });
-    writeFileSync(join(root, background), 'import "../shared/b.js"; export type T = string;');
-    writeFileSync(join(root, shared), 'export type U = import("../background/a.js").T;');
-    const graph = await dependencyGraph(root, [background, shared]);
+    const files = {
+      "tsconfig.json": JSON.stringify({ extends: join(process.cwd(), "tsconfig.json"), include: ["src"] }),
+      [background]: 'import "../shared/b.js"; export type T = string;',
+      [shared]: 'import type { T } from "./types"; export type U = T;',
+      [types]: 'export type { T } from "../background/a.js";',
+      [inline]: 'export type U = import("../background/a.js").T;',
+      [runtime]: 'import "./entry.js";',
+      "src/shared/entry.d.ts": 'export {};',
+      [js]: 'import "./runtime.js";',
+    };
+    for (const [file, source] of Object.entries(files)) {
+      mkdirSync(join(root, dirname(file)), { recursive: true });
+      writeFileSync(join(root, file), source);
+    }
+    const graph = await dependencyGraph(root, ["tsconfig.json"]);
+    expect(graph.get(shared)).toEqual([types]);
+    expect(graph.get(runtime)).toEqual(["src/shared/entry.d.ts", js]);
     expect(violations(graph)).toEqual([
-      `${shared} -> ${background}`, `${background} -> ${shared} -> ${background}`,
+      `${types} -> ${background}`,
+      `${background} -> ${shared} -> ${types} -> ${background}`,
+      `${js} -> ${runtime} -> ${js}`,
+      `${inline} -> ${background}`,
     ]);
+
+    writeFileSync(join(root, shared), 'export const modules = import.meta.glob("../background/*.ts", { eager: true });');
+    await expect(dependencyGraph(root, ["tsconfig.json"])).rejects.toThrow(`${shared}: use explicit imports`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
