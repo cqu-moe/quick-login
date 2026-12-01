@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
@@ -19,7 +19,16 @@ it.each([
     encoding: "utf8", env: { ...process.env, NODE_ENV: "production", VITE_POSTHOG_PROJECT_TOKEN: token, VITE_POSTHOG_HOST: host },
   });
   expect(built.status, built.stderr).toBe(0);
-  const checked = spawnSync(process.execPath, ["scripts/check-package.mjs", dist], { encoding: "utf8" });
-  expect(checked.status, checked.stderr).toBe(accepted ? 0 : 1);
-  if (!accepted) expect(checked.stderr).toContain("unexpected telemetry origin: https://review.invalid");
+  function verifyArtifact() {
+    const checked = spawnSync(process.execPath, ["scripts/check-package.mjs", dist], { encoding: "utf8" });
+    expect(checked.status, checked.stderr).toBe(accepted ? 0 : 1);
+    if (!accepted) expect(checked.stderr).toContain("unexpected telemetry origin: https://review.invalid");
+  }
+
+  const info = join(dist, "build-info.json");
+  const { telemetryEnabled, ...legacyInfo } = JSON.parse(readFileSync(info, "utf8"));
+  expect(telemetryEnabled).toBe(Boolean(token));
+  verifyArtifact();
+  writeFileSync(info, JSON.stringify(legacyInfo));
+  verifyArtifact();
 });
