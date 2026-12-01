@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { readdirSync, readFileSync } from "node:fs";
-import { posix, sep } from "node:path";
-import { parseSync } from "vite";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, posix, relative, sep } from "node:path";
+import { BuildEnvironment, createIdResolver, parseSync, resolveConfig, Visitor } from "vite";
 import { expect, it } from "vitest";
 
 function productionFiles(root: string): string[] {
@@ -14,20 +14,41 @@ function productionFiles(root: string): string[] {
 function localImports(file: string, source: string): string[] {
   const parsed = parseSync(file, source);
   expect(parsed.errors, file).toEqual([]);
-  const { staticImports, staticExports, dynamicImports } = parsed.module;
-  const requests = staticImports.map(entry => entry.moduleRequest.value);
-  for (const declaration of staticExports) {
-    for (const entry of declaration.entries) {
-      if (entry.moduleRequest) requests.push(entry.moduleRequest.value);
+  const requests: string[] = [];
+  const add = ({ source }: { source: { value: string } | null }) => {
+    if (source?.value.startsWith(".")) requests.push(source.value);
+  };
+  new Visitor({
+    ImportDeclaration: add,
+    ExportAllDeclaration: add,
+    ExportNamedDeclaration: add,
+    TSImportType: add,
+    ImportExpression({ source: argument }) {
+      if (argument.type !== "Literal" || typeof argument.value !== "string") {
+        throw new Error(`Cannot resolve ${file} dynamic import: ${source.slice(argument.start, argument.end)}`);
+      }
+      add({ source: argument });
+    },
+  }).visit(parsed.program);
+  return requests;
+}
+
+async function dependencyGraph(root: string, files: string[]): Promise<Map<string, string[]>> {
+  const config = await resolveConfig({ root, configFile: false, envDir: false }, "build");
+  const resolveId = createIdResolver(config);
+  const environment = new BuildEnvironment("client", config);
+  const graph = new Map<string, string[]>();
+  for (const file of files) {
+    const importer = join(root, file);
+    const targets: string[] = [];
+    for (const request of localImports(file, readFileSync(importer, "utf8"))) {
+      const target = await resolveId(environment, request, importer);
+      if (!target) throw new Error(`Cannot resolve ${file} import: ${request}`);
+      targets.push(relative(root, target).split(sep).join("/"));
     }
+    graph.set(file, targets);
   }
-  for (const { moduleRequest: { start, end } } of dynamicImports) {
-    const expression = source.slice(start, end);
-    const literal = /^(['"])([^'"]+)\1$/.exec(expression);
-    if (!literal) throw new Error(`Cannot resolve ${file} dynamic import: ${expression}`);
-    requests.push(literal[2]);
-  }
-  return requests.filter(request => request.startsWith("."));
+  return graph;
 }
 
 function owner(file: string): string {
@@ -56,18 +77,9 @@ function violations(graph: Map<string, string[]>): string[] {
   return result;
 }
 
-it("keeps local production imports within their runtime or shared code and free of cycles", () => {
-  const files = new Set([...productionFiles("src"), ...productionFiles("website/src")]);
-  const graph = new Map<string, string[]>();
-  for (const file of files) {
-    const targets = localImports(file, readFileSync(file, "utf8")).map(request => {
-      const base = posix.join(posix.dirname(file), request);
-      const extensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"];
-      const candidates = [base, ...extensions.map(ext => base + ext), ...extensions.map(ext => base + "/index" + ext)];
-      return candidates.find(candidate => files.has(candidate)) ?? base;
-    });
-    graph.set(file, targets);
-  }
+it("keeps local production imports within their runtime or shared code and free of cycles", async () => {
+  const files = [...productionFiles("src"), ...productionFiles("website/src")];
+  const graph = await dependencyGraph(process.cwd(), files);
   expect(violations(graph)).toEqual([]);
 });
 
@@ -76,9 +88,19 @@ it("includes type imports, re-exports and lazy modules in the graph", () => {
   expect(localImports("module.ts", source)).toEqual(["./a", "./b", "./c"]);
 });
 
-it("detects a forbidden dependency even when it also closes a cycle", () => {
+it("detects a cross-runtime import type that closes a cycle through emitted JS names", async () => {
+  const root = mkdtempSync(join(process.cwd(), "architecture-test-"));
   const background = "src/background/a.ts", shared = "src/shared/b.ts";
-  expect(violations(new Map([[background, [shared]], [shared, [background]]]))).toEqual([
-    `${shared} -> ${background}`, `${background} -> ${shared} -> ${background}`,
-  ]);
+  try {
+    mkdirSync(join(root, "src/background"), { recursive: true });
+    mkdirSync(join(root, "src/shared"), { recursive: true });
+    writeFileSync(join(root, background), 'import "../shared/b.js"; export type T = string;');
+    writeFileSync(join(root, shared), 'export type U = import("../background/a.js").T;');
+    const graph = await dependencyGraph(root, [background, shared]);
+    expect(violations(graph)).toEqual([
+      `${shared} -> ${background}`, `${background} -> ${shared} -> ${background}`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
