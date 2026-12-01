@@ -41,9 +41,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
-      input: Object.fromEntries(
-        pages.map((page) => [page.replace(/\/index\.html$/, "").replace(/\.html$/, ""), resolve(root, page)]),
-      ),
+      input: Object.fromEntries(pages.map(page => [page, resolve(root, page)])),
     },
   },
   server: { host: "127.0.0.1", port: 4173, strictPort: true },
