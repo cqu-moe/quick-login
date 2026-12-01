@@ -31,11 +31,18 @@ export default defineConfig({
       }
       this.emitFile({ type: "asset", fileName: "content.js", source: chunk.code });
     },
-  },{name:"quicklogin-provenance",generateBundle(){
-    this.emitFile({type:"asset",fileName:"build-info.json",source:JSON.stringify({
-      extensionVersion:packageVersion,sourceCommit,protocolVersion:PROTOCOL_VERSION,contractDigest:CONTRACT_DIGEST,
-    },null,2)+"\n"});
-  }}],
+  }, {
+    name: "quicklogin-provenance",
+    generateBundle() {
+      const { env, isProduction } = this.environment.config;
+      const telemetryEnabled = Boolean(env.VITE_POSTHOG_PROJECT_TOKEN?.trim()) &&
+        (isProduction || env.VITE_POSTHOG_ALLOW_NON_PRODUCTION === "true");
+      this.emitFile({ type: "asset", fileName: "build-info.json", source: JSON.stringify({
+        extensionVersion: packageVersion, sourceCommit, protocolVersion: PROTOCOL_VERSION,
+        contractDigest: CONTRACT_DIGEST, telemetryEnabled,
+      }, null, 2) + "\n" });
+    },
+  }],
   build: {
     outDir: "dist",
     emptyOutDir: true,

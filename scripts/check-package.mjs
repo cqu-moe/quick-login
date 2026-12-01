@@ -1,9 +1,10 @@
-import { commonPostHogOptions } from "../src/shared/posthog-options.ts";
+import { checkPackagedTelemetry } from "./check-packaged-telemetry.mjs";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Script } from "node:vm";
 
-const root = new URL("../dist/", import.meta.url);
+const root = process.argv[2] ? pathToFileURL(resolve(process.argv[2]) + sep) : new URL("../dist/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("manifest.json", root), "utf8"));
 const failures = [];
 const pkg=JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8"));
@@ -13,14 +14,14 @@ if ([sourceManifest.version,manifest.version,buildInfo.extensionVersion].some(ve
   failures.push("source, manifest and built package versions differ");
 }
 if (buildInfo.protocolVersion!==3 || !/^[a-f0-9]{40}$/.test(buildInfo.sourceCommit) || !/^[a-f0-9]{64}$/.test(buildInfo.contractDigest)) failures.push("invalid build provenance");
+if (buildInfo.telemetryEnabled !== undefined && typeof buildInfo.telemetryEnabled !== "boolean") {
+  failures.push("invalid telemetry enablement in build provenance");
+}
 const contract=await readFile(new URL("../src/shared/protocol-v3.generated.ts",import.meta.url),"utf8");
 if (!contract.includes(`CONTRACT_DIGEST = '${buildInfo.contractDigest}'`)) failures.push("built protocol differs from current canonical contract");
 const posthogSource=await readFile(new URL("../src/background/posthog.ts",import.meta.url),"utf8");
 if (!/advanced_disable_flags:\s*true/.test(posthogSource) || /advanced_disable_feature_flags:\s*true/.test(posthogSource)) {
   failures.push("QuickLogin must disable PostHog remote config and flags requests");
-}
-if (commonPostHogOptions().api_host !== "https://p.cqu.moe" || posthogSource.includes("https://us.i.posthog.com")) {
-  failures.push("QuickLogin must use the managed PostHog proxy by default");
 }
 if (JSON.stringify(manifest.externally_connectable)!==JSON.stringify({matches:["https://auth.cqu.moe/*"]})) failures.push("unexpected external messaging origins");
 const exactPermissions = ["alarms", "cookies", "identity", "storage"];
@@ -82,5 +83,6 @@ if (failures.length) {
   console.error(failures.join("\n"));
   process.exitCode = 1;
 } else {
+  checkPackagedTelemetry(root, packaged, manifest.background.service_worker, buildInfo.telemetryEnabled);
   console.log(`package ok: ${packaged.length} files, ${referenced.length} manifest references`);
 }
