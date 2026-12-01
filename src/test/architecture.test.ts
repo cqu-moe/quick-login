@@ -89,7 +89,9 @@ it("includes type imports, re-exports and lazy modules in the graph", () => {
 });
 
 it("detects a cross-runtime import type that closes a cycle through emitted JS names", async () => {
-  const root = mkdtempSync(join(process.cwd(), "architecture-test-"));
+  const scratch = join(process.cwd(), ".e2e");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, "architecture-test-"));
   const background = "src/background/a.ts", shared = "src/shared/b.ts";
   try {
     mkdirSync(join(root, "src/background"), { recursive: true });
