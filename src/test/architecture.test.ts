@@ -23,6 +23,12 @@ function localImports(file: string, source: string): string[] {
     ExportAllDeclaration: add,
     ExportNamedDeclaration: add,
     TSImportType: add,
+    MemberExpression({ object, property, computed }) {
+      if (object.type === "MetaProperty" && object.meta.name === "import" &&
+          !computed && property.type === "Identifier" && property.name === "glob") {
+        throw new Error(`${file}: use explicit imports so architecture tests can check every glob dependency`);
+      }
+    },
     ImportExpression({ source: argument }) {
       if (argument.type !== "Literal" || typeof argument.value !== "string") {
         throw new Error(`Cannot resolve ${file} dynamic import: ${source.slice(argument.start, argument.end)}`);
@@ -86,6 +92,11 @@ it("keeps local production imports within their runtime or shared code and free 
 it("includes type imports, re-exports and lazy modules in the graph", () => {
   const source = 'import type { T } from "./a"; export * from "./b"; const load = () => import("./c");';
   expect(localImports("module.ts", source)).toEqual(["./a", "./b", "./c"]);
+});
+
+it("rejects untracked Vite glob imports", () => {
+  expect(() => localImports("src/shared/a.ts", 'export const modules = import.meta.glob("../background/*.ts", { eager: true });'))
+    .toThrow("src/shared/a.ts: use explicit imports");
 });
 
 it("detects a cross-runtime import type that closes a cycle through emitted JS names", async () => {
