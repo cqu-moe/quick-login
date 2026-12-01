@@ -16,9 +16,9 @@ export default defineConfig({
       name: "website-public-assets",
       configResolved({ publicDir }) {
         if (!publicDir || !existsSync(publicDir)) return;
-        const script = readdirSync(publicDir, { recursive: true, encoding: "utf8" })
-          .find(file => /\.[cm]?js$/i.test(file));
-        if (script) throw new Error(`Move ${script} out of public so Vite can build and check the script`);
+        const entry = readdirSync(publicDir, { recursive: true, encoding: "utf8" })
+          .find(file => /\.(?:[cm]?js|html?)$/i.test(file));
+        if (entry) throw new Error(`Move ${entry} out of public so Vite can build and check the entry`);
       },
     },
     {

@@ -23,5 +23,9 @@ it("requires website scripts to go through the module build", async () => {
   writeFileSync(page, '<script type="module" src="./entry.mjs"></script>');
   writeFileSync(join(directory, "entry.mjs"), 'document.body.dataset.ready = "true";');
   writeFileSync(join(publicDir, "nested/logo.svg"), "<svg/>");
+  const unchecked = join(publicDir, "nested/page.html");
+  writeFileSync(unchecked, '<script type="module">void import(document.body.dataset.module)</script>');
+  await expect(buildSite()).rejects.toThrow("nested/page.html");
+  rmSync(unchecked);
   await expect(buildSite()).resolves.toBeDefined();
 });
