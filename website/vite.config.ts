@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { releaseContent } from "./releases.ts";
+import { pages } from "./entries.ts";
 const root = import.meta.dirname;
 const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const releases = releaseContent(resolve(root, "../docs/releases"), JSON.parse(readFileSync(resolve(root, "../package.json"), "utf8")).version);
@@ -39,18 +40,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: Object.fromEntries(
-        [
-          "index",
-          "popup-preview",
-          "download/index",
-          "faq/index",
-          "privacy/index",
-          "changelog/index",
-          "404",
-        ].map((page) => [
-          page.replace("/index", ""),
-          resolve(root, `${page}.html`),
-        ]),
+        pages.map((page) => [page.replace(/\/index\.html$/, "").replace(/\.html$/, ""), resolve(root, page)]),
       ),
     },
   },
