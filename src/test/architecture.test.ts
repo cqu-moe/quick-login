@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import { API, type Project } from "typescript/unstable/sync";
 import { SyntaxKind } from "typescript/unstable/ast";
 import { isStringLiteral } from "typescript/unstable/ast/is";
@@ -17,10 +17,6 @@ function productionFiles(root: string, directory: string): string[] {
     .map(name => posix.join(directory, name.split(sep).join("/")))
     .filter(file => sourceFile.test(file) &&
       !file.includes(".test.") && !file.startsWith("src/test/"));
-}
-
-function isLocalRequest(request: string): boolean {
-  return request.startsWith(".") || (request.startsWith("/") && !request.startsWith("//"));
 }
 
 function checkExplicitImports(file: string, source: string): void {
@@ -50,18 +46,29 @@ function compilerTargets(project: Project, root: string, importer: string, runti
     }
     return [];
   }
-  const imports = file.imports.filter(isStringLiteral).filter(node => isLocalRequest(node.text));
+  const imports = file.imports.filter(isStringLiteral);
   const symbols = project.checker.getSymbolAtLocation(imports);
-  const targets: string[] = [];
+  const targets = file.referencedFiles.map(reference => {
+    const path = resolve(dirname(file.fileName), reference.fileName);
+    // Extensionless path directives use classic script extensions in compiler order.
+    const suffixes = extname(path) ? [""] : [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
+    for (const suffix of suffixes) {
+      const target = project.program.getSourceFile(path + suffix);
+      if (target) return target.fileName;
+    }
+    throw new Error(`Cannot resolve ${importer} path reference: ${reference.fileName}`);
+  });
   for (const [index, symbol] of symbols.entries()) {
     if (!symbol && !runtimeRequests?.has(imports[index].text)) {
       throw new Error(`Cannot resolve ${importer} type dependency: ${imports[index].text}`);
     }
-    // Ambient asset declarations describe non-code imports such as CSS.
-    const declaration = symbol?.declarations.find(node => node.kind === SyntaxKind.SourceFile);
-    if (declaration) targets.push(declaration.resolve(project)!.getSourceFile().fileName);
+    for (const declaration of symbol?.declarations ?? []) {
+      const source = declaration.resolve()!.getSourceFile();
+      // An ambient declaration in the importer itself adds no file dependency.
+      if (source.fileName !== file.fileName || declaration.kind === SyntaxKind.SourceFile) targets.push(source.fileName);
+    }
   }
-  return targets;
+  return targets.filter(target => !normalizePath(target).includes("/node_modules/"));
 }
 
 async function dependencyGraph(root: string, projectDir = "."): Promise<Map<string, string[]>> {
@@ -232,6 +239,42 @@ it("accepts same-layer side-effect scripts and still requires erased types to re
 
   writeFileSync(join(root, entry), 'export type Missing = import("./missing").T;');
   await expect(dependencyGraph(root)).rejects.toThrow("type dependency: ./missing");
+});
+
+it("checks type aliases by their resolved source, including same-layer aliases and third-party types", async () => {
+  const entry = "src/shared/view.ts", model = "src/background/model.ts", local = "src/shared/local.ts";
+  const ambient = "src/background/extra.d.ts";
+  const root = fixture({
+    "tsconfig.json": JSON.stringify({
+      extends: join(process.cwd(), "tsconfig.json"), include: ["src"],
+      compilerOptions: { paths: { "@models/*": ["./src/background/*"], "@local/*": ["./src/shared/*"] } },
+    }),
+    [entry]: [
+      'export type { Model } from "@models/model";', 'export type { Local } from "@local/local";',
+      'export type { Extra } from "extra-model";', 'export type { Plugin } from "vite";',
+    ].join("\n"),
+    [model]: "export type Model = string;",
+    [local]: "export type Local = number;",
+    [ambient]: 'declare module "extra-model" { export type Extra = number }',
+  });
+  const graph = await dependencyGraph(root);
+  expect(graph.get(entry)?.toSorted()).toEqual([ambient, model, local]);
+  expect(violations(graph).sort()).toEqual([`${entry} -> ${ambient}`, `${entry} -> ${model}`]);
+});
+
+it("includes triple-slash path references in boundary and cycle checks", async () => {
+  const entry = "src/shared/view.d.ts", model = "src/background/model.d.ts";
+  const root = fixture({
+    [entry]: '/// <reference path="../background/model.d.ts" />\ninterface View extends Model {}',
+    [model]: '/// <reference path="../shared/view" />\ninterface Model { value: number }',
+    "src/shared/main.ts": 'export const status = "ready";',
+  });
+  expect(violations(await dependencyGraph(root))).toEqual([
+    `${entry} -> ${model}`,
+    `${model} -> ${entry} -> ${model}`,
+  ]);
+  writeFileSync(join(root, entry), '/// <reference path="./missing.d.ts" />');
+  await expect(dependencyGraph(root)).rejects.toThrow(`${entry} path reference: ./missing.d.ts`);
 });
 
 it("resolves local root URLs relative to each Vite project", async () => {
