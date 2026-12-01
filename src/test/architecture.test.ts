@@ -14,12 +14,16 @@ function productionFiles(root: string, directory: string): string[] {
       !file.includes(".test.") && !file.startsWith("src/test/"));
 }
 
+function isLocalRequest(request: string): boolean {
+  return request.startsWith(".") || (request.startsWith("/") && !request.startsWith("//"));
+}
+
 function runtimeImports(file: string, source: string): string[] {
   const parsed = parseSync(file, source);
   expect(parsed.errors, file).toEqual([]);
   const requests: string[] = [];
   const add = ({ source }: { source: { value: string } | null }) => {
-    if (source?.value.startsWith(".")) requests.push(source.value);
+    if (source && isLocalRequest(source.value)) requests.push(source.value);
   };
   new Visitor({
     ImportDeclaration: add,
@@ -45,7 +49,7 @@ function runtimeImports(file: string, source: string): string[] {
 function compilerTargets(project: Project, importer: string, runtimeRequests: string[]): string[] {
   const file = project.program.getSourceFile(importer);
   if (!file) return [];
-  const imports = file.imports.filter(isStringLiteral).filter(node => node.text.startsWith("."));
+  const imports = file.imports.filter(isStringLiteral).filter(node => isLocalRequest(node.text));
   const symbols = project.checker.getSymbolAtLocation(imports);
   const targets: string[] = [];
   for (const [index, symbol] of symbols.entries()) {
@@ -59,31 +63,32 @@ function compilerTargets(project: Project, importer: string, runtimeRequests: st
   return targets;
 }
 
-async function dependencyGraph(root: string, configs: string[]): Promise<Map<string, string[]>> {
-  const config = await resolveConfig({ root, configFile: false, envDir: false }, "build");
+async function dependencyGraph(root: string, projectDir = "."): Promise<Map<string, string[]>> {
+  const projectRoot = join(root, projectDir);
+  const configFile = join(projectRoot, "tsconfig.json");
+  const config = await resolveConfig({ root: projectRoot, configFile: false, envDir: false }, "build");
   const resolveId = createIdResolver(config);
   const environment = new BuildEnvironment("client", config);
   const compiler = new API({ cwd: root });
   const graph = new Map<string, string[]>();
   try {
-    const snapshot = compiler.updateSnapshot({ openProjects: configs.map(config => join(root, config)) });
-    for (const project of snapshot.getProjects()) {
-      const directory = relative(root, join(dirname(project.configFileName), "src"));
-      for (const file of productionFiles(root, directory)) {
-        const importer = join(root, file);
-        let requests: string[] = [];
-        if (!/\.d\.[cm]?ts$/.test(file)) {
-          const { code } = await transformWithOxc(readFileSync(importer, "utf8"), importer, { sourcemap: false });
-          requests = runtimeImports(file, code);
-        }
-        const targets = compilerTargets(project, importer, requests);
-        for (const request of requests) {
-          const target = await resolveId(environment, request, importer);
-          if (!target) throw new Error(`Cannot resolve ${file} runtime import: ${request}`);
-          targets.push(target);
-        }
-        graph.set(file, [...new Set(targets.map(target => relative(root, target).split(sep).join("/")))]);
+    const snapshot = compiler.updateSnapshot({ openProjects: [configFile] });
+    const project = snapshot.getProject(configFile);
+    if (!project) throw new Error(`Cannot open ${configFile}`);
+    for (const file of productionFiles(root, posix.join(projectDir, "src"))) {
+      const importer = join(root, file);
+      let requests: string[] = [];
+      if (!/\.d\.[cm]?ts$/.test(file)) {
+        const { code } = await transformWithOxc(readFileSync(importer, "utf8"), importer, { sourcemap: false });
+        requests = runtimeImports(file, code);
       }
+      const targets = compilerTargets(project, importer, requests);
+      for (const request of requests) {
+        const target = await resolveId(environment, request, importer);
+        if (!target) throw new Error(`Cannot resolve ${file} runtime import: ${request}`);
+        targets.push(target);
+      }
+      graph.set(file, [...new Set(targets.map(target => relative(root, target).split(sep).join("/")))]);
     }
     return graph;
   } finally {
@@ -117,8 +122,8 @@ function violations(graph: Map<string, string[]>): string[] {
   return result;
 }
 
-it("keeps local production imports within their runtime or shared code and free of cycles", async () => {
-  const graph = await dependencyGraph(process.cwd(), ["tsconfig.json", "website/tsconfig.json"]);
+it.each([".", "website"])("keeps %s production imports within their runtime or shared code and free of cycles", async projectDir => {
+  const graph = await dependencyGraph(process.cwd(), projectDir);
   expect(violations(graph)).toEqual([]);
 });
 
@@ -152,7 +157,7 @@ it("resolves declarations and browser modules independently when checking bounda
     "src/shared/entry.d.ts": 'export {};',
     [js]: 'import "./runtime.js";',
   });
-  const graph = await dependencyGraph(root, ["tsconfig.json"]);
+  const graph = await dependencyGraph(root);
   expect(graph.get(shared)).toEqual([types]);
   expect(graph.get(runtime)).toEqual(["src/shared/entry.d.ts", js]);
   expect(violations(graph)).toEqual([
@@ -163,7 +168,7 @@ it("resolves declarations and browser modules independently when checking bounda
   ]);
 
   writeFileSync(join(root, shared), 'export const modules = import.meta.glob("../background/*.ts", { eager: true });');
-  await expect(dependencyGraph(root, ["tsconfig.json"])).rejects.toThrow(`${shared}: use explicit imports`);
+  await expect(dependencyGraph(root)).rejects.toThrow(`${shared}: use explicit imports`);
 });
 
 it("accepts same-layer side-effect scripts and still requires erased types to resolve", async () => {
@@ -173,10 +178,29 @@ it("accepts same-layer side-effect scripts and still requires erased types to re
     "src/shared/instrument.js": 'console.log("instrument");',
     "src/shared/startup.ts": 'console.log("startup");',
   });
-  const graph = await dependencyGraph(root, ["tsconfig.json"]);
+  const graph = await dependencyGraph(root);
   expect(graph.get(entry)).toEqual(["src/shared/instrument.js", "src/shared/startup.ts"]);
   expect(violations(graph)).toEqual([]);
 
   writeFileSync(join(root, entry), 'export type Missing = import("./missing").T;');
-  await expect(dependencyGraph(root, ["tsconfig.json"])).rejects.toThrow("type dependency: ./missing");
+  await expect(dependencyGraph(root)).rejects.toThrow("type dependency: ./missing");
+});
+
+it("resolves local root URLs relative to each Vite project", async () => {
+  const shared = "src/shared/load.ts", background = "src/background/worker.ts";
+  const site = "website/src/load.ts", siteWorker = "website/src/background/worker.ts";
+  const loadWorker = 'import Worker from "/src/background/worker.ts?worker"; export const start = () => new Worker();';
+  const root = fixture({
+    [shared]: loadWorker,
+    [background]: 'console.log("extension worker");',
+    [site]: loadWorker,
+    [siteWorker]: 'console.log("website worker");',
+    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src"] }),
+  });
+  const extension = await dependencyGraph(root);
+  const website = await dependencyGraph(root, "website");
+  expect(extension.get(shared)).toEqual([background + "?worker"]);
+  expect(website.get(site)).toEqual([siteWorker + "?worker"]);
+  expect(violations(extension)).toEqual([`${shared} -> ${background}?worker`]);
+  expect(violations(website)).toEqual([]);
 });
