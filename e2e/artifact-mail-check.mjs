@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { startPinnedAuth } from './auth-runtime.mjs';
+import { defaultAuthPath, startPinnedAuth } from './auth-runtime.mjs';
 
 const output = resolve(process.argv[2] || `.e2e/artifact-mail-${randomUUID()}`);
 if (!output.startsWith(resolve('.e2e') + '/')) throw new Error('Artifact control must be below .e2e');
@@ -13,8 +13,8 @@ await mkdir(reports);
 let runtime;
 try {
   runtime = await startPinnedAuth({
-    authPath: process.env.QUICKLOGIN_E2E_AUTH_PATH || '../QUICKLOGIN-03-deps/auth',
-    expectedCommit: process.env.QUICKLOGIN_E2E_AUTH_COMMIT || 'a80002a786d27919427b50cbe313ab7d9097078d',
+    authPath: process.env.QUICKLOGIN_E2E_AUTH_PATH || defaultAuthPath(),
+    expectedCommit: process.env.QUICKLOGIN_E2E_AUTH_COMMIT || undefined,
     outputDir: output,
   });
   const response = await fetch(`${runtime.controlOrigin}/identity`, {

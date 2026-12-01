@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -11,6 +12,11 @@ import { schoolPlatform } from "./school-platform.mjs";
 import { closeServer, listenLoopback } from "./lifecycle.mjs";
 
 const execute = promisify(execFile);
+const AUTH_REVISION = readFileSync(new URL("./auth-revision", import.meta.url), "utf8").trim();
+if (!/^[a-f0-9]{40}$/.test(AUTH_REVISION)) throw new Error("e2e/auth-revision must contain one full commit SHA");
+export const PINNED_AUTH_COMMIT = AUTH_REVISION;
+export const defaultAuthPath = (root = process.cwd()) => join(root, "..", "QUICKLOGIN-03-deps/auth");
+
 const AUTH_ORIGIN = "https://auth.cqu.moe";
 const EXTENSION_ID = "igfidegfgfoofnoncpmbcokbffjmmook";
 const CLIENT_ID = "cqu-quicklogin-chrome";
@@ -60,7 +66,7 @@ async function readJsonBody(request) {
   return text ? JSON.parse(text) : {};
 }
 
-export async function startPinnedAuth({ authPath, outputDir, expectedCommit }) {
+export async function startPinnedAuth({ authPath = defaultAuthPath(), outputDir, expectedCommit = PINNED_AUTH_COMMIT }) {
   const authRoot = resolve(authPath);
   const commit = (await execute("git", ["-C", authRoot, "rev-parse", "HEAD"])).stdout.trim();
   if (commit !== expectedCommit) throw new Error("Auth commit does not match the pinned dependency");

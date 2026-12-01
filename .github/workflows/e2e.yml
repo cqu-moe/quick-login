@@ -49,7 +49,6 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
       QUICKLOGIN_E2E_AUTH_PATH: ${{ github.workspace }}/.e2e-auth
-      QUICKLOGIN_E2E_AUTH_COMMIT: a80002a786d27919427b50cbe313ab7d9097078d
       QUICKLOGIN_E2E_VIEWPORT: ${{ matrix.viewport }}
       QUICKLOGIN_E2E_SUITE: ${{ matrix.partition.suite }}
       QUICKLOGIN_E2E_SHARD: ${{ matrix.partition.shard }}
@@ -57,6 +56,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+      - name: Read the pinned Auth revision
+        run: |
+          revision="$(cat e2e/auth-revision)"
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::e2e/auth-revision must contain exactly one full SHA"; exit 1; }
+          echo "QUICKLOGIN_E2E_AUTH_COMMIT=$revision" >> "$GITHUB_ENV"
       - name: Checkout pinned Auth dependency
         run: |
           git init .e2e-auth
