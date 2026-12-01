@@ -8,7 +8,7 @@ import subprocess
 import zipfile
 
 from release import (archive_directory, git, json_bytes, version_tuple,
-                     verify_directory_archive, write_immutable)
+                     verify_directory_archive, write_archive_entry, write_immutable)
 
 
 def build_webstore_payload(canary_payload, expected_commit):
@@ -31,16 +31,12 @@ def build_webstore_payload(canary_payload, expected_commit):
                     int.from_bytes(image[20:24], "big") != int(size)):
                 raise ValueError(f"Invalid icon dimensions: {name}")
         output = io.BytesIO()
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        with zipfile.ZipFile(output, "w") as archive:
             for name in sorted(source.namelist()):
                 if name.endswith("/"):
                     continue
-                entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-                entry.create_system = 3
-                entry.external_attr = 0o100644 << 16
-                entry.compress_type = zipfile.ZIP_DEFLATED
                 content = json_bytes(manifest) if name == "manifest.json" else source.read(name)
-                archive.writestr(entry, content, compresslevel=9)
+                write_archive_entry(archive, name, content)
     data = output.getvalue()
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         if archive.testzip() is not None or "key" in json.loads(archive.read("manifest.json")):
