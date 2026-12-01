@@ -5,6 +5,7 @@ import { API, type Project } from "typescript/unstable/sync";
 import { SyntaxKind } from "typescript/unstable/ast";
 import { isStringLiteral } from "typescript/unstable/ast/is";
 import { normalizePath, parseSync, Visitor } from "vite";
+import manifest from "../../public/manifest.json";
 import { viteDependencies } from "./vite-dependencies";
 import { expect, it, onTestFinished } from "vitest";
 
@@ -69,6 +70,9 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
   const files = new Set(productionFiles(root, posix.join(projectDir, "src")));
   const runtime = viteDependencies(projectRoot);
   await runtime.scan([...files].filter(file => !declarationFile.test(file)).map(file => join(root, file)));
+  for (const id of runtime.imports.keys()) {
+    if (id.endsWith(".html")) files.add(normalizePath(relative(root, id)));
+  }
   const compiler = new API({ cwd: root });
   const graph = new Map<string, string[]>();
   try {
@@ -78,15 +82,18 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
     // Iterating a Set visits newly discovered modules once, including helpers outside src.
     for (const file of files) {
       const importer = normalizePath(join(root, file));
-      // A type-only reference can lead to source the first build did not load.
-      if (!declarationFile.test(file) && !runtime.imports.has(importer)) await runtime.scan([importer]);
-      checkExplicitImports(file, readFileSync(importer, "utf8"));
-      const targets = compilerTargets(project, root, file, runtime.requests.get(importer));
+      const targets: string[] = [];
+      if (sourceFile.test(file)) {
+        // A type-only reference can lead to source the first build did not load.
+        if (!declarationFile.test(file) && !runtime.imports.has(importer)) await runtime.scan([importer]);
+        checkExplicitImports(file, readFileSync(importer, "utf8"));
+        targets.push(...compilerTargets(project, root, file, runtime.requests.get(importer)));
+      }
       targets.push(...(runtime.imports.get(importer) ?? []));
       const dependencies = new Set(targets.map(target => relative(root, target).split(sep).join("/")));
       graph.set(file, [...dependencies]);
       for (const dependency of dependencies) {
-        if (owner(dependency) && !dependency.includes("?") && sourceFile.test(dependency)) files.add(dependency);
+        if (allowedDependency(file, dependency) && !dependency.includes("?") && sourceFile.test(dependency)) files.add(dependency);
       }
     }
     return graph;
@@ -96,9 +103,15 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
 }
 
 function owner(file: string): string | undefined {
+  if (file === manifest.action.default_popup) return "popup";
   if (file.startsWith("public/")) return "shared"; // Extension public assets can be used by every entry.
   if (file.startsWith("website/")) return "website";
   if (file.startsWith("src/")) return file.split("/")[1];
+}
+
+function allowedDependency(from: string, to: string): boolean {
+  const target = owner(to);
+  return target !== undefined && (target === "shared" || target === owner(from));
 }
 
 function violations(graph: Map<string, string[]>): string[] {
@@ -114,7 +127,7 @@ function violations(graph: Map<string, string[]>): string[] {
     visited.add(file);
     path.push(file);
     for (const target of graph.get(file) ?? []) {
-      if (owner(target) !== owner(file) && owner(target) !== "shared") result.push(`${file} -> ${target}`);
+      if (!allowedDependency(file, target)) result.push(`${file} -> ${target}`);
       if (graph.has(target)) visit(target);
     }
     path.pop();
@@ -138,6 +151,33 @@ it("includes static imports, re-exports and lazy modules in the browser graph", 
   });
   const graph = await dependencyGraph(root);
   expect(graph.get(entry)?.sort()).toEqual(["src/shared/a.ts", "src/shared/b.ts", "src/shared/c.ts"]);
+});
+
+it.each([
+  { project: ".", page: "popup.html", local: "src/popup/main.js", forbidden: "src/background/job.ts" },
+  { project: "website", page: "website/index.html", local: "website/src/main.js", forbidden: "src/background/job.ts" },
+])("checks external and inline module scripts in $page", async ({ project, page, local, forbidden }) => {
+  const root = fixture({
+    [posix.join(project, "vite.config.mjs")]: `export default {
+      build: { rolldownOptions: { input: { page: import.meta.dirname + "/${posix.basename(page)}" } } }
+    };`,
+    [posix.join(project, "tsconfig.json")]: JSON.stringify({ extends: join(process.cwd(), "tsconfig.json"), include: ["src"] }),
+    [page]: '<script type="module" src="/' + posix.relative(project, local) + '"></script>',
+    [local]: 'console.log("local");',
+    [forbidden]: 'console.log("background");',
+  });
+  const allowed = await dependencyGraph(root, project);
+  expect(allowed.get(page)).toEqual([local]);
+  expect(violations(allowed)).toEqual([]);
+
+  const path = "./" + posix.relative(posix.dirname(page), forbidden);
+  for (const script of [
+    `<script type="module" src="${path}"></script>`,
+    `<script type="module">import "${path}";</script>`,
+  ]) {
+    writeFileSync(join(root, page), script);
+    expect(violations(await dependencyGraph(root, project))).toEqual([`${page} -> ${forbidden}`]);
+  }
 });
 
 function fixture(files: Record<string, string>): string {

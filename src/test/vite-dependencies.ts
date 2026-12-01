@@ -12,6 +12,12 @@ function runtimeTarget(id: string): string {
   return path;
 }
 
+// Vite compiles each inline module as a proxy owned by its HTML document.
+function htmlDocument(id: string): string {
+  const [file, query] = id.split("?", 2);
+  return file.endsWith(".html") && new URLSearchParams(query).has("html-proxy") ? file : id;
+}
+
 export function viteDependencies(projectRoot: string) {
   const imports = new Map<string, Set<string>>();
   const requests = new Map<string, Set<string>>();
@@ -39,14 +45,16 @@ export function viteDependencies(projectRoot: string) {
       buildEnd() {
         for (const id of this.getModuleIds()) {
           if (!isAbsolute(id) || id.includes("/node_modules/")) continue;
-          if (!imports.has(id)) imports.set(id, new Set());
+          const importer = htmlDocument(id);
+          if (!imports.has(importer)) imports.set(importer, new Set());
           const info = this.getModuleInfo(id)!;
           for (const target of [...info.importedIds, ...info.dynamicallyImportedIds]) {
             if (!isAbsolute(target) || target.includes("/node_modules/")) continue;
+            if (target !== importer && htmlDocument(target) === importer) continue;
             // Vite uses root-relative URL IDs for assets served from publicDir.
             const publicFile = join(publicDir, target.split(/[?#]/, 1)[0]);
             const isPublic = publicDir && !target.startsWith(normalizePath(projectRoot) + "/") && existsSync(publicFile);
-            add(imports, id, isPublic ? join(publicDir, target) : runtimeTarget(target));
+            add(imports, importer, isPublic ? join(publicDir, target) : runtimeTarget(target));
           }
         }
       },
@@ -59,14 +67,13 @@ export function viteDependencies(projectRoot: string) {
       },
       resolveFileUrl({ moduleId, fileName }) {
         const entry = workers.get(fileName);
-        if (entry) add(imports, moduleId, entry);
+        if (entry) add(imports, htmlDocument(moduleId), entry);
         return null;
       },
     };
   }
 
   async function scan(inputs: string[]) {
-    if (!inputs.length) return;
     const input = Object.fromEntries(inputs.map((file, index) => [`architecture-${index}`, file]));
     await build({
       root: projectRoot,
