@@ -1,7 +1,6 @@
 import type { CookieEnvelope, ExportedCookie, LocalState, ManagedCookie } from "../shared/contracts";
 import { validateCookieEnvelope } from "../shared/cookie-validation";
 import { readLocalState, updateLocalState, updateLocalStateWith } from "./storage";
-import { SyncError } from "./retry";
 import { parseExportEnvelope, sameTuple, tupleForSnapshot, type ExportEnvelope } from "../shared/protocol-v3.generated";
 import {
   clearJournal,
@@ -14,6 +13,15 @@ import {
 } from "./cookie-journal";
 
 const SSO_URL = "https://sso.cqu.edu.cn";
+
+class SyncError extends Error {
+  constructor(
+    public readonly code: "COOKIE_WRITE_TRANSIENT" | "COOKIE_PERMISSION_DENIED",
+    public readonly retryAfterMs: number | null = null
+  ) {
+    super(code);
+  }
+}
 
 async function digestCookie(cookie: Pick<chrome.cookies.Cookie,
   "name" | "value" | "domain" | "path" | "secure" | "httpOnly" | "sameSite" | "session" | "expirationDate">): Promise<string> {
