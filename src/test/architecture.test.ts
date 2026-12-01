@@ -247,19 +247,38 @@ it("checks type aliases by their resolved source, including same-layer aliases a
   expect(violations(graph).sort()).toEqual([`${entry} -> ${ambient}`, `${entry} -> ${model}`]);
 });
 
-it("includes triple-slash path references in boundary and cycle checks", async () => {
+it.each(["path", "types"])("includes triple-slash %s references in boundary and cycle checks", async directive => {
   const entry = "src/shared/view.d.ts", model = "src/background/model.d.ts";
   const root = fixture({
-    [entry]: '/// <reference path="../background/model.d.ts" />\ninterface View extends Model {}',
+    [entry]: `/// <reference ${directive}="../background/model" />\n/// <reference types="vite/client" />\ninterface View extends Model {}`,
     [model]: '/// <reference path="../shared/view" />\ninterface Model { value: number }',
     "src/shared/main.ts": 'export const status = "ready";',
   });
-  expect(violations(await dependencyGraph(root))).toEqual([
+  const graph = await dependencyGraph(root);
+  expect(graph.get(entry)).toEqual([model]);
+  expect(violations(graph)).toEqual([
     `${entry} -> ${model}`,
     `${model} -> ${entry} -> ${model}`,
   ]);
-  writeFileSync(join(root, entry), '/// <reference path="./missing.d.ts" />');
-  await expect(dependencyGraph(root)).rejects.toThrow(`${entry} path reference: ./missing.d.ts`);
+  writeFileSync(join(root, entry), `/// <reference ${directive}="./missing.d.ts" />`);
+  await expect(dependencyGraph(root)).rejects.toThrow(`${entry} ${directive} reference: ./missing.d.ts`);
+});
+
+it("keeps distinct targets for path and types directives with the same name", async () => {
+  const entry = "src/shared/view.d.ts", nearby = "src/shared/model.d.ts";
+  const typePackage = "src/background/types/model/index.d.ts";
+  const root = fixture({
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { typeRoots: ["./src/background/types"], types: [] }, include: ["src"],
+    }),
+    [entry]: '/// <reference path="model" />\n/// <reference types="model" />',
+    [nearby]: "interface LocalModel {}",
+    [typePackage]: "interface BackgroundModel {}",
+    "src/shared/main.ts": "export {};",
+  });
+  const graph = await dependencyGraph(root);
+  expect(graph.get(entry)?.toSorted()).toEqual([typePackage, nearby]);
+  expect(violations(graph)).toEqual([`${entry} -> ${typePackage}`]);
 });
 
 it("resolves side-effect imports of declaration scripts without a module symbol", async () => {

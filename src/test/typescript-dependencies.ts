@@ -14,28 +14,30 @@ function fileInclusions(root: string, config: string) {
     tsc, "-p", config, "--listFilesOnly", "--explainFiles", "--locale", "en", "--pretty", "false",
   ], { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 
-  const byImporter = new Map<string, Map<string, string>>();
+  const byImporter = new Map<string, { reason: string; target: string }[]>();
   let target = "";
   for (const line of output.split(/\r?\n/)) {
     if (!line.startsWith(" ")) {
       target = resolve(root, line);
       continue;
     }
-    const reason = /^\s+(?:Imported|Referenced) via (.+) from file '(.+?)'(?: with packageId '.*')?$/.exec(line);
-    if (!reason) continue;
-    const [, via, from] = reason;
+    const match = /^\s+((?:Imported|Referenced|Type library referenced) via .+) from file '(.+?)'(?: with packageId '.*')?$/.exec(line);
+    if (!match) continue;
+    const [, reason, from] = match;
     const importer = normalizePath(resolve(root, from));
-    if (!byImporter.has(importer)) byImporter.set(importer, new Map());
-    byImporter.get(importer)!.set(via, target);
+    const entries = byImporter.get(importer) ?? [];
+    entries.push({ reason, target });
+    byImporter.set(importer, entries);
   }
   return byImporter;
 }
 
 export function compilerDependencies(project: Project, root: string) {
   let inclusions: ReturnType<typeof fileInclusions> | undefined;
-  function includedFile(importer: string, spelling: string): string | undefined {
+  function includedFiles(importer: string, reason: string): string[] {
     inclusions ??= fileInclusions(root, project.configFileName);
-    return inclusions.get(normalizePath(importer))?.get(spelling);
+    const entries = inclusions.get(normalizePath(importer)) ?? [];
+    return entries.filter(entry => entry.reason === reason).map(entry => entry.target);
   }
   return (importer: string, runtimeRequests: ReadonlySet<string> | undefined): string[] => {
     const file = project.program.getSourceFile(join(root, importer));
@@ -45,18 +47,24 @@ export function compilerDependencies(project: Project, root: string) {
       }
       return [];
     }
-    const targets = file.referencedFiles.map(({ fileName }) => {
-      const target = includedFile(file.fileName, `'${fileName}'`);
-      if (!target) throw new Error(`Cannot resolve ${importer} path reference: ${fileName}`);
-      return target;
-    });
+    const targets: string[] = [];
+    for (const [directive, reason, references] of [
+      ["path", "Referenced", file.referencedFiles],
+      ["types", "Type library referenced", file.typeReferenceDirectives],
+    ] as const) {
+      for (const { fileName } of references) {
+        const resolved = includedFiles(file.fileName, `${reason} via '${fileName}'`);
+        if (!resolved.length) throw new Error(`Cannot resolve ${importer} ${directive} reference: ${fileName}`);
+        targets.push(...resolved);
+      }
+    }
     const imports = file.imports.filter(isStringLiteral);
     const symbols = project.checker.getSymbolAtLocation(imports);
     for (const [index, symbol] of symbols.entries()) {
       const request = imports[index];
       if (!symbol) {
-        const target = includedFile(file.fileName, request.getText(file));
-        if (target) targets.push(target);
+        const resolved = includedFiles(file.fileName, `Imported via ${request.getText(file)}`);
+        if (resolved.length) targets.push(...resolved);
         else if (!runtimeRequests?.has(request.text)) throw new Error(`Cannot resolve ${importer} type dependency: ${request.text}`);
         continue;
       }
