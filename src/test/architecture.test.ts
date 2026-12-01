@@ -40,7 +40,9 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
   const projectRoot = join(root, projectDir);
   const configFile = join(projectRoot, "tsconfig.json");
   const files = new Set(productionFiles(root, posix.join(projectDir, "src")));
-  const runtime = viteDependencies(projectRoot);
+  const runtime = viteDependencies(projectRoot, (page, source) => {
+    checkExplicitImports(normalizePath(relative(root, page)), source);
+  });
   await runtime.scan([...files].filter(file => !declarationFile.test(file)).map(file => join(root, file)));
   for (const id of runtime.imports.keys()) {
     if (id.endsWith(".html")) files.add(normalizePath(relative(root, id)));
@@ -151,6 +153,23 @@ it.each([
     writeFileSync(join(root, page), script);
     expect(violations(await dependencyGraph(root, project))).toEqual([`${page} -> ${forbidden}`]);
   }
+});
+
+it.each([
+  { source: 'import(document.body.dataset.module)', error: ' dynamic import: document.body.dataset.module' },
+  { source: 'console.log(import.meta.glob("/src/*.js"))', error: ": use explicit imports" },
+])("applies the same explicit-import rule to external and inline modules: $error", async ({ source, error }) => {
+  const page = "website/index.html", script = "website/src/main.js";
+  const root = fixture({
+    "website/vite.config.mjs": 'export default { build: { rolldownOptions: { input: { page: import.meta.dirname + "/index.html" } } } };',
+    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src"] }),
+    [page]: '<script type="module" src="/src/main.js"></script>',
+    [script]: source,
+  });
+  await expect(dependencyGraph(root, "website")).rejects.toThrow(script + error);
+  writeFileSync(join(root, script), "export {};");
+  writeFileSync(join(root, page), `<script type="module">${source}</script>`);
+  await expect(dependencyGraph(root, "website")).rejects.toThrow(page + error);
 });
 
 function fixture(files: Record<string, string>): string {

@@ -18,7 +18,7 @@ function htmlDocument(id: string): string {
   return file.endsWith(".html") && new URLSearchParams(query).has("html-proxy") ? file : id;
 }
 
-export function viteDependencies(projectRoot: string) {
+export function viteDependencies(projectRoot: string, checkInlineModule: (page: string, source: string) => void) {
   const imports = new Map<string, Set<string>>();
   const requests = new Map<string, Set<string>>();
   const workers = new Map<string, string>();
@@ -38,6 +38,10 @@ export function viteDependencies(projectRoot: string) {
       name: "architecture-dependencies",
       enforce: "pre",
       configResolved(config) { publicDir = config.publicDir; },
+      transform(source, id) {
+        const page = htmlDocument(id);
+        if (page !== id && id.endsWith(".js")) checkInlineModule(page, source);
+      },
       resolveId(request, importer) {
         if (importer && !importer.includes("/node_modules/")) add(requests, importer, request);
         return null;
