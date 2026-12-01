@@ -4,10 +4,12 @@ import { dirname, join, posix, relative, sep } from "node:path";
 import { API, type Project } from "typescript/unstable/sync";
 import { SyntaxKind } from "typescript/unstable/ast";
 import { isStringLiteral } from "typescript/unstable/ast/is";
-import { BuildEnvironment, createIdResolver, parseSync, resolveConfig, transformWithOxc, Visitor } from "vite";
+import { normalizePath, parseSync, Visitor } from "vite";
+import { viteDependencies } from "./vite-dependencies";
 import { expect, it, onTestFinished } from "vitest";
 
 const sourceFile = /\.[cm]?[jt]sx?$/;
+const declarationFile = /\.d\.[cm]?ts$/;
 
 function productionFiles(root: string, directory: string): string[] {
   return readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
@@ -20,27 +22,10 @@ function isLocalRequest(request: string): boolean {
   return request.startsWith(".") || (request.startsWith("/") && !request.startsWith("//"));
 }
 
-function runtimeTarget(id: string): string {
-  const [resource] = id.split("#", 1);
-  const [path, suffix] = resource.split("?", 2);
-  if (!suffix) return path;
-  const query = new URLSearchParams(suffix);
-  // A raw file or asset URL is a leaf. Workers still execute the referenced module.
-  if (query.has("raw") || (query.has("url") && !query.has("worker") && !query.has("sharedworker"))) return id;
-  return path;
-}
-
-function runtimeImports(file: string, source: string): string[] {
+function checkExplicitImports(file: string, source: string): void {
   const parsed = parseSync(file, source);
   expect(parsed.errors, file).toEqual([]);
-  const requests: string[] = [];
-  const add = ({ source }: { source: { value: string } | null }) => {
-    if (source && isLocalRequest(source.value)) requests.push(source.value);
-  };
   new Visitor({
-    ImportDeclaration: add,
-    ExportAllDeclaration: add,
-    ExportNamedDeclaration: add,
     MemberExpression({ object, property, computed }) {
       if (object.type === "MetaProperty" && object.meta.name === "import" &&
           !computed && property.type === "Identifier" && property.name === "glob") {
@@ -51,14 +36,12 @@ function runtimeImports(file: string, source: string): string[] {
       if (argument.type !== "Literal" || typeof argument.value !== "string") {
         throw new Error(`Cannot resolve ${file} dynamic import: ${source.slice(argument.start, argument.end)}`);
       }
-      add({ source: argument });
     },
   }).visit(parsed.program);
-  return requests;
 }
 
 // TypeScript sees declarations and imports erased by the browser build.
-function compilerTargets(project: Project, root: string, importer: string, runtimeRequests: string[]): string[] {
+function compilerTargets(project: Project, root: string, importer: string, runtimeRequests: ReadonlySet<string> | undefined): string[] {
   const file = project.program.getSourceFile(join(root, importer));
   if (!file) {
     if (/\.[cm]?tsx?$/.test(importer)) {
@@ -70,7 +53,7 @@ function compilerTargets(project: Project, root: string, importer: string, runti
   const symbols = project.checker.getSymbolAtLocation(imports);
   const targets: string[] = [];
   for (const [index, symbol] of symbols.entries()) {
-    if (!symbol && !runtimeRequests.includes(imports[index].text)) {
+    if (!symbol && !runtimeRequests?.has(imports[index].text)) {
       throw new Error(`Cannot resolve ${importer} type dependency: ${imports[index].text}`);
     }
     // Ambient asset declarations describe non-code imports such as CSS.
@@ -83,9 +66,9 @@ function compilerTargets(project: Project, root: string, importer: string, runti
 async function dependencyGraph(root: string, projectDir = "."): Promise<Map<string, string[]>> {
   const projectRoot = join(root, projectDir);
   const configFile = join(projectRoot, "tsconfig.json");
-  const config = await resolveConfig({ root: projectRoot, configFile: false, envDir: false }, "build");
-  const resolveId = createIdResolver(config);
-  const environment = new BuildEnvironment("client", config);
+  const files = new Set(productionFiles(root, posix.join(projectDir, "src")));
+  const runtime = viteDependencies(projectRoot);
+  await runtime.scan([...files].filter(file => !declarationFile.test(file)).map(file => join(root, file)));
   const compiler = new API({ cwd: root });
   const graph = new Map<string, string[]>();
   try {
@@ -93,20 +76,13 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
     const project = snapshot.getProject(configFile);
     if (!project) throw new Error(`Cannot open ${configFile}`);
     // Iterating a Set visits newly discovered modules once, including helpers outside src.
-    const files = new Set(productionFiles(root, posix.join(projectDir, "src")));
     for (const file of files) {
-      const importer = join(root, file);
-      let requests: string[] = [];
-      if (!/\.d\.[cm]?ts$/.test(file)) {
-        const { code } = await transformWithOxc(readFileSync(importer, "utf8"), importer, { sourcemap: false });
-        requests = runtimeImports(file, code);
-      }
-      const targets = compilerTargets(project, root, file, requests);
-      for (const request of requests) {
-        const target = await resolveId(environment, request, importer);
-        if (!target) throw new Error(`Cannot resolve ${file} runtime import: ${request}`);
-        targets.push(runtimeTarget(target));
-      }
+      const importer = normalizePath(join(root, file));
+      // A type-only reference can lead to source the first build did not load.
+      if (!declarationFile.test(file) && !runtime.imports.has(importer)) await runtime.scan([importer]);
+      checkExplicitImports(file, readFileSync(importer, "utf8"));
+      const targets = compilerTargets(project, root, file, runtime.requests.get(importer));
+      targets.push(...(runtime.imports.get(importer) ?? []));
       const dependencies = new Set(targets.map(target => relative(root, target).split(sep).join("/")));
       graph.set(file, [...dependencies]);
       for (const dependency of dependencies) {
@@ -120,6 +96,7 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
 }
 
 function owner(file: string): string | undefined {
+  if (file.startsWith("public/")) return "shared"; // Extension public assets can be used by every entry.
   if (file.startsWith("website/")) return "website";
   if (file.startsWith("src/")) return file.split("/")[1];
 }
@@ -151,9 +128,16 @@ it.each([".", "website"])("keeps %s production imports within their runtime or s
   expect(violations(graph)).toEqual([]);
 });
 
-it("includes static imports, re-exports and lazy modules in emitted code", () => {
-  const source = 'import "./a"; export * from "./b"; const load = () => import("./c");';
-  expect(runtimeImports("module.ts", source)).toEqual(["./a", "./b", "./c"]);
+it("includes static imports, re-exports and lazy modules in the browser graph", async () => {
+  const entry = "src/shared/entry.js";
+  const root = fixture({
+    [entry]: 'import "./a"; export * from "./b"; export const load = () => import("./c");',
+    "src/shared/a.ts": "export {};",
+    "src/shared/b.ts": "export const b = 1;",
+    "src/shared/c.ts": "export const c = 2;",
+  });
+  const graph = await dependencyGraph(root);
+  expect(graph.get(entry)?.sort()).toEqual(["src/shared/a.ts", "src/shared/b.ts", "src/shared/c.ts"]);
 });
 
 function fixture(files: Record<string, string>): string {
@@ -267,4 +251,43 @@ it("checks the type dependencies of a worker reached only through the website bu
   await expect(dependencyGraph(root, "website")).rejects.toThrow("website/outside.ts is outside website/tsconfig.json");
   writeFileSync(join(root, "website/tsconfig.json"), JSON.stringify({ ...config, include: ["src", "outside.ts"] }));
   expect(violations(await dependencyGraph(root, "website"))).toEqual([`${worker} -> ${background}`]);
+});
+
+it("checks the same boundary for native and imported workers", async () => {
+  const entry = "src/shared/entry.ts", worker = "src/background/job.ts";
+  const root = fixture({ [entry]: "", [worker]: 'console.log("background worker");' });
+  for (const source of [
+    'import Job from "../background/job.ts?worker"; new Job();',
+    'new Worker(new URL("../background/job.ts", import.meta.url), { type: "module" });',
+    'new SharedWorker(new URL("../background/job.ts", import.meta.url), { type: "module" });',
+  ]) {
+    writeFileSync(join(root, entry), source);
+    expect(violations(await dependencyGraph(root)), source).toEqual([`${entry} -> ${worker}`]);
+  }
+});
+
+it("accepts website public asset URLs and rejects missing assets", async () => {
+  const entry = "website/src/main.ts";
+  const root = fixture({
+    "website/tsconfig.json": JSON.stringify({ extends: join(process.cwd(), "website/tsconfig.json"), include: ["src"] }),
+    "website/public/brand/logo.svg": "<svg/>",
+    [entry]: 'import url from "/brand/logo.svg?url"; document.body.dataset.logo = url;',
+  });
+  const graph = await dependencyGraph(root, "website");
+  expect(graph.get(entry)).toEqual(["website/public/brand/logo.svg?url"]);
+  expect(violations(graph)).toEqual([]);
+  rmSync(join(root, "website/public/brand/logo.svg"));
+  await expect(dependencyGraph(root, "website")).rejects.toThrow(/brand\/logo\.svg/);
+});
+
+it("checks runtime imports in helpers reached only through a type", async () => {
+  const root = fixture({
+    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src"] }),
+    "website/src/main.ts": 'export type { Model } from "../helper";',
+    "website/helper.ts": 'import "./side.js"; export type Model = string;',
+    "website/side.js": 'console.log("side effect");',
+  });
+  const graph = await dependencyGraph(root, "website");
+  expect(graph.get("website/helper.ts")).toEqual(["website/side.js"]);
+  expect(violations(graph)).toEqual([]);
 });
