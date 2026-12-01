@@ -8,3 +8,8 @@ export const pages = [
   "changelog/index.html",
   "404.html",
 ];
+
+// Public path of an HTML entry under Wrangler's auto-trailing-slash handling.
+export function pagePath(entry: string): string {
+  return ("/" + entry).replace(/\/index\.html$/, "/").replace(/\.html$/, "");
+}

@@ -2,14 +2,9 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { pages } from "../website/entries.ts";
+import { pagePath, pages } from "../website/entries.ts";
 const root = resolve("website/dist");
 const origin = "https://quicklogin.cqu.moe";
-// Public URL of a built page under Wrangler's `auto-trailing-slash` handling.
-const pageUrl = (source) => {
-  const page = source === "index.html" ? "" : source.replace(/index\.html$/, "").replace(/\.html$/, "");
-  return `${origin}/${page}`;
-};
 
 async function publicFiles(directory, prefix = "") {
   const result = [];
@@ -52,7 +47,7 @@ for (const page of pages) {
   const document = new JSDOM(source).window.document;
   const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute("href");
   if (canonical) {
-    assert.equal(canonical, pageUrl(page), `${page}: canonical does not match its own URL`);
+    assert.equal(canonical, origin + pagePath(page), `${page}: canonical does not match its own URL`);
     canonicalUrls.push(canonical);
   }
   assert.equal(

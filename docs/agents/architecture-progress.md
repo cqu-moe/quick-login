@@ -15,7 +15,7 @@
 | 唯一 Cookie 写入器靠启动时赋值 | `sync` 直接调用 `cookie-store.applyEnvelope`。删除运行时 setter、兜底失败实现与启动装配 | 真实写入及 Vitest 替身共用同一模块接口。worker 重启、过期写入、用户撤销和研究测试保留原入口 |
 | 商店脚本因连字符文件名使用动态加载，两个打包器分别维护 ZIP 条目格式 | 自动准备步骤直接导入 Python 模块。Canary 和商店包共用 `release.write_archive_entry`，分别负责目录遍历和 manifest 转换 | Python 发布套件覆盖本地 CLI 与商店准备流程。以 `8a60549` 的同一份 dist 打包，两种 ZIP 各自与重构前的 SHA-256 相同 |
 | 历史 UX 套件与正式回归出现分歧 | 审计配置指向已覆盖其场景的四个活动测试文件；删除四个副本。保留历史版本、日志与截图索引 | 通过原审计配置运行 25 项测试；另一独立协议研究配置保留跨仓库用例 |
-| 官网构建和产物检查各列一次页面 | `website/entries.ts` 维护正式 HTML 入口，checker 读回 dist 页面与 canonical，核对 sitemap | `check:website` 独立要求 Wrangler 使用的根 404 页。临时从入口删除该页后，Vite 构建成功，产物检查按预期失败 |
+| 官网构建和产物检查各列一次页面 | `website/entries.ts` 维护正式 HTML 入口，checker 读回 dist 页面与 canonical，核对 sitemap。路径规则用首页、目录首页和文件名以 index 结尾的独立页面做回归 | `check:website` 独立要求 Wrangler 使用的根 404 页。临时从入口删除该页后，Vite 构建成功，产物检查按预期失败 |
 | 学校登录入口和手动反馈在多个执行环境重复 | 内容脚本和后台共用登录路径匹配，Cookie 查找复用相同路径，手动反馈通过共享消息契约提供 | 登录表单、后台 sender、特殊路径 Cookie 与内容事件测试 |
 | 两条回执确认路径重复更新恢复轮次 | 对账内嵌 ACK 与独立 ACK 保留各自校验、时序和调度，只共用确认后的状态变更 | sync-v3、school-recovery 和 api-v3 的 98 项测试 |
 | E2E 固定依赖散落在 CI 与本机控制脚本 | CI checkout、缓存与本机 runner 共用 `e2e/auth-revision`，仍支持显式覆盖与缺失目录负控 | E2E 类型检查、分片自检、运行时核对实际 Auth SHA |
