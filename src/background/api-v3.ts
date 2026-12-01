@@ -9,6 +9,7 @@ import { clientMetadata } from "../shared/client-metadata";
 import { API_PATHS, config } from "../shared/config";
 import { authorizedFetch } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
+import { localReport } from "./local-report";
 import type { LocalState } from "../shared/contracts";
 
 export class ApiFailure extends Error {
@@ -17,18 +18,6 @@ export class ApiFailure extends Error {
     super(code);
     this.name = "ApiFailure";
   }
-}
-
-
-export function localCookieState(state: LocalState) {
-  if (state.manualOverride) return "manual" as const;
-  if (state.localWriteState === "foreign_session") return "foreign" as const;
-  if (state.localError === "LOCAL_PERMISSION_DENIED") return "permission_denied" as const;
-  if (state.localWriteState === "error") return "write_failed" as const;
-  if (state.localWriteState === "writing") return "applying" as const;
-  if (state.receipt?.result === "foreign") return "foreign" as const;
-  if (state.receipt?.result === "applied" && state.localWriteState === "ready") return "applied" as const;
-  return "unknown" as const;
 }
 
 async function decode<T>(response: Response, parser: (value: unknown) => T, maxBytes = MAX_JSON_BYTES): Promise<T> {
@@ -99,8 +88,7 @@ async function sendReconcile(state: LocalState): Promise<ReconcileResponse> {
       deviceRevision: snapshot.versions.deviceRevision,
     } : null,
     reportEpoch: state.reportEpoch, clientReportSeq: state.clientReportSeq,
-    local: { enabledIntent: state.enabledIntent, mode: state.manualOverride ? "manual" : "automatic",
-      cookieState: localCookieState(state), receipt: state.receipt, schoolAccess: state.schoolAccess },
+    local: localReport(state),
   }, parseReconcileResponse);
   if (result.snapshot.identity.deviceId !== state.deviceId) throw new ApiFailure("CONTRACT_INVALID");
   if (result.receiptAck && (result.receiptAck.reportEpoch !== state.reportEpoch ||

@@ -2,6 +2,7 @@ import type { LocalState, RecoveryRound } from "../shared/contracts";
 import { PREPARING_SYNC_DELAY_MS, SYNC_ALARM } from "../shared/config";
 import { PROTOCOL_VERSION, REASON_CODES, sameTuple, tupleForSnapshot, type DeviceSnapshot, type ExportEnvelope, type ReasonCode } from "../shared/protocol-v3.generated";
 import * as api from "./api-v3";
+import { localCookieState } from "./local-report";
 import { clearDeviceAuthorization } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
 import { clearOwnedCookies, inspectManagedCookies, inspectLocalTgc, hasManagedSwitch, snapshotLocalTgc } from "./cookie-store";
@@ -438,7 +439,7 @@ export async function retryAutomaticNow(): Promise<boolean> {
 }
 export async function switchToManagedOnce(): Promise<boolean> {
   const before = await readLocalState();
-  if (api.localCookieState(before) !== "foreign") return false;
+  if (localCookieState(before) !== "foreign") return false;
   const tgc = await snapshotLocalTgc();
   let accepted = false;
   await updateLocalState(state => {
@@ -447,7 +448,7 @@ export async function switchToManagedOnce(): Promise<boolean> {
         state.localGeneration !== before.localGeneration ||
         !state.deviceId || !versions || versions.bindingEpoch === null || versions.credentialRevision === null ||
         !state.enabledIntent || state.manualOverride || state.authorization !== "authorized" ||
-        api.localCookieState(state) !== "foreign") return state;
+        localCookieState(state) !== "foreign") return state;
     accepted = true;
     return { ...state, managedSwitch: { id:crypto.randomUUID(), deviceId:state.deviceId,
       authGeneration:state.authGeneration, localGeneration:state.localGeneration, generation:versions.generation,

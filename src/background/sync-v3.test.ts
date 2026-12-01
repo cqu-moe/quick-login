@@ -10,6 +10,7 @@ import { observeSchoolLogin } from "./school-recovery";
 import { handleContentMessage, handleMessage } from "./messages";
 import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import * as api from "./api-v3";
+import { localCookieState } from "./local-report";
 import * as telemetry from "./posthog";
 import type { DeviceSnapshot, OperationResponse } from "../shared/protocol-v3.generated";
 
@@ -173,7 +174,7 @@ describe("routine cookie continuity", () => {
       expect(derivePopupView(await handleMessage({ type: "GET_UI_STATE" }) as PopupInput).heading).toBe("已就绪");
       expect(await readLocalState()).toMatchObject({ localWriteState: "ready", appliedVersion: 7, pendingAck: false,
         receipt: { ...written.receipt, result: "applied", verifiedAt: expect.any(Number) }, managed: written.managed });
-      expect(api.localCookieState(await readLocalState())).toBe("applied");
+      expect(localCookieState(await readLocalState())).toBe("applied");
       expect(writes).not.toHaveBeenCalled();
       expect(api.exportSession).toHaveBeenCalledTimes(exports);
       expect(api.acknowledge).toHaveBeenCalledTimes(acknowledgments + (previous === "acknowledged" ? 0 : 1));

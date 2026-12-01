@@ -11,7 +11,7 @@ import {
 import { readLocalState } from "./storage";
 import { CONTENT_MESSAGE_TYPES, type BackgroundMessage, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
 import { config } from "../shared/config";
-import { localCookieState } from "./api-v3";
+import { localReport } from "./local-report";
 import { hasManagedSwitch } from "./cookie-store";
 import { recordFailure } from "./sync";
 import { derivePopupView, type PopupInput } from "../shared/popup-view";
@@ -29,10 +29,17 @@ import {
 const loginFormFlights = new Map<string, Promise<LoginRecoveryResult>>();
 
 function popupInput(state: LocalState): PopupInput {
+  const { enabledIntent, ...report } = localReport(state);
   return { deviceId:state.deviceId,snapshot:state.snapshot,
-    local:{ authorization:state.authorization,observation:state.observation,protocolSupport:state.protocolSupport,
-      ...(state.deviceId ? {enabledIntent:state.enabledIntent} : {}),mode:state.manualOverride ? "manual" : "automatic",
-      cookieState:hasManagedSwitch(state) ? "unknown" : localCookieState(state),receipt:state.receipt,pendingAck:state.pendingAck,schoolAccess:state.schoolAccess },
+    local: {
+      ...report,
+      ...(state.deviceId ? { enabledIntent } : {}),
+      authorization: state.authorization,
+      observation: state.observation,
+      protocolSupport: state.protocolSupport,
+      cookieState: hasManagedSwitch(state) ? "unknown" : report.cookieState,
+      pendingAck: state.pendingAck,
+    },
     recoveryFailed:state.schoolAccess === "login_form_seen" && (!state.loginRecovery || state.loginRecovery.failed),
     connecting:state.connectIntentId !== null,pendingEnabled:state.pendingCommand?.enabled,
     lastError:state.localError,lastConfirmedAt:state.lastConfirmedAt,nextAttemptAt:state.nextAttemptAt };
