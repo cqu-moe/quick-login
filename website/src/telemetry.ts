@@ -1,3 +1,4 @@
+import { commonPostHogOptions } from "../../src/shared/posthog-options";
 import { PostHog } from "posthog-js/dist/module.no-external";
 import "posthog-js/dist/lazy-recorder";
 import { sanitizePostHogEvent } from "../../src/shared/posthog-privacy";
@@ -52,33 +53,12 @@ export function initializeWebsiteTelemetry(
   if (!import.meta.env.PROD && import.meta.env.VITE_POSTHOG_ALLOW_NON_PRODUCTION !== "true") return null;
 
   const client = new PostHog();
+  const options = commonPostHogOptions(import.meta.env.VITE_POSTHOG_HOST);
   client.init(token, {
-    api_host: import.meta.env.VITE_POSTHOG_HOST?.trim() || "https://p.cqu.moe",
-    asset_host: import.meta.env.VITE_POSTHOG_HOST?.trim() || "https://p.cqu.moe",
-    ui_host: "https://us.posthog.com",
-    defaults: "2026-05-30",
+    ...options,
+    asset_host: options.api_host,
     persistence: "localStorage",
-    disable_external_dependency_loading: true,
-    capture_pageview: false,
-    capture_pageleave: false,
-    autocapture: false,
-    rageclick: false,
-    capture_performance: false,
-    capture_heatmaps: false,
-    capture_dead_clicks: false,
-    disable_surveys: true,
-    disable_surveys_automatic_display: true,
-    disable_product_tours: true,
-    disable_conversations: true,
-    disable_web_experiments: true,
-    logs: { captureConsoleLogs: false },
-    save_referrer: false,
-    save_campaign_params: false,
-    disable_scroll_properties: true,
     advanced_disable_feature_flags: true,
-    person_profiles: "never",
-    capture_exceptions: false,
-    ip: false,
     disable_session_recording: false,
     session_recording: {
       sampleRate: 1,

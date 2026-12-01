@@ -1,3 +1,4 @@
+import { commonPostHogOptions } from "../src/shared/posthog-options.ts";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Script } from "node:vm";
@@ -18,7 +19,7 @@ const posthogSource=await readFile(new URL("../src/background/posthog.ts",import
 if (!/advanced_disable_flags:\s*true/.test(posthogSource) || /advanced_disable_feature_flags:\s*true/.test(posthogSource)) {
   failures.push("QuickLogin must disable PostHog remote config and flags requests");
 }
-if (!/VITE_POSTHOG_HOST\?\.trim\(\) \|\| "https:\/\/p\.cqu\.moe"/.test(posthogSource) || posthogSource.includes("https://us.i.posthog.com")) {
+if (commonPostHogOptions().api_host !== "https://p.cqu.moe" || posthogSource.includes("https://us.i.posthog.com")) {
   failures.push("QuickLogin must use the managed PostHog proxy by default");
 }
 if (JSON.stringify(manifest.externally_connectable)!==JSON.stringify({matches:["https://auth.cqu.moe/*"]})) failures.push("unexpected external messaging origins");

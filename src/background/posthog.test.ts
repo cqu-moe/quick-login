@@ -66,7 +66,11 @@ describe("QuickLogin PostHog privacy boundary", () => {
     expect(telemetryErrorCode({ code: "not safe user@example.com" })).toBe("UNEXPECTED_ERROR");
   });
 
-  it("sends the v2 operation contract through a privacy-safe optional client", async () => {
+  it.each([
+    [undefined, "https://p.cqu.moe"],
+    [" https://proxy.example.test ", "https://proxy.example.test"],
+  ])("sends the v2 operation contract through a privacy-safe optional client (host %s)", async (configuredHost, expectedHost) => {
+    vi.stubEnv("VITE_POSTHOG_HOST", configuredHost);
     vi.stubEnv("VITE_POSTHOG_PROJECT_TOKEN", "public-project-token");
     vi.stubEnv("VITE_POSTHOG_ALLOW_NON_PRODUCTION", "true");
     vi.stubGlobal("__QUICKLOGIN_BUILD_ID__", "test-build");
@@ -84,7 +88,7 @@ describe("QuickLogin PostHog privacy boundary", () => {
     const client = initializedClients[0]!;
     expect(client.token).toBe("public-project-token");
     expect(client.config).toMatchObject({
-      api_host: "https://p.cqu.moe",
+      api_host: expectedHost,
       autocapture: false,
       rageclick: false,
       capture_performance: false,

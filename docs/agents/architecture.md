@@ -45,7 +45,7 @@ flowchart LR
 | 学校登录与已接管 Cookie | Chrome 的实际 Cookie 由 `cookie-store` 检查。托管清单记录摘要，`cookie-journal` 保存写入进度与会话级恢复材料 | 常规同步、一次切换与页面恢复对证据有不同要求。比对摘要、有效期和本人确认的约束见相应测试 |
 | 应用回执、报告序号、服务器确认 | `api-v3` 发送本机报告、解析响应。`sync` 将当前导出与回执关联并提交结果 | 页面导航还要求 `school-recovery` 检查同一文档、恢复轮次与最新读回。确认回执不能单独证明学校页面登录成功 |
 | UI 状态 | `shared/popup-view` 根据协议视图和本机事实投影。弹窗拥有焦点、进行中操作等临时 UI 状态；内容脚本拥有页面观察及输入生命周期 | 两端经过消息契约获得状态。敏感操作的授权和 sender 校验留在后台 |
-| 更新与遥测 | `updates` 负责更新检查节流、进行中任务及重新加载。`background/posthog` 管理扩展遥测客户端，`website/src/telemetry` 管理官网客户端 | 两个接入共用 `shared/posthog-privacy` 的事件清理。身份、持久化和录制按产品表面区分 |
+| 更新与遥测 | `updates` 负责更新检查节流、进行中任务及重新加载。`background/posthog` 管理扩展遥测客户端，`website/src/telemetry` 管理官网客户端 | 两端共用 `shared/posthog-options` 的采集默认值和 `shared/posthog-privacy` 的事件清理。身份、持久化和录制按产品表面区分 |
 | 官网资格、下载与发布记录 | Auth 判定每次下载资格。官网读取资格与公开版本信息，页面生命周期控制取消和刷新。发布说明维护在 `docs/releases` | `release.py` 校验包、不可变记录和频道指针。商店转包、签名、送审各有独立输入输出 |
 
 ## 修改位置与验证入口
