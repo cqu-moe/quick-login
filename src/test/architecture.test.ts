@@ -7,15 +7,27 @@ import { isStringLiteral } from "typescript/unstable/ast/is";
 import { BuildEnvironment, createIdResolver, parseSync, resolveConfig, transformWithOxc, Visitor } from "vite";
 import { expect, it, onTestFinished } from "vitest";
 
+const sourceFile = /\.[cm]?[jt]sx?$/;
+
 function productionFiles(root: string, directory: string): string[] {
   return readdirSync(join(root, directory), { recursive: true, encoding: "utf8" })
     .map(name => posix.join(directory, name.split(sep).join("/")))
-    .filter(file => /\.[cm]?[jt]sx?$/.test(file) &&
+    .filter(file => sourceFile.test(file) &&
       !file.includes(".test.") && !file.startsWith("src/test/"));
 }
 
 function isLocalRequest(request: string): boolean {
   return request.startsWith(".") || (request.startsWith("/") && !request.startsWith("//"));
+}
+
+function runtimeTarget(id: string): string {
+  const [resource] = id.split("#", 1);
+  const [path, suffix] = resource.split("?", 2);
+  if (!suffix) return path;
+  const query = new URLSearchParams(suffix);
+  // A raw file or asset URL is a leaf. Workers still execute the referenced module.
+  if (query.has("raw") || (query.has("url") && !query.has("worker") && !query.has("sharedworker"))) return id;
+  return path;
 }
 
 function runtimeImports(file: string, source: string): string[] {
@@ -75,7 +87,9 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
     const snapshot = compiler.updateSnapshot({ openProjects: [configFile] });
     const project = snapshot.getProject(configFile);
     if (!project) throw new Error(`Cannot open ${configFile}`);
-    for (const file of productionFiles(root, posix.join(projectDir, "src"))) {
+    // Iterating a Set visits newly discovered modules once, including helpers outside src.
+    const files = new Set(productionFiles(root, posix.join(projectDir, "src")));
+    for (const file of files) {
       const importer = join(root, file);
       let requests: string[] = [];
       if (!/\.d\.[cm]?ts$/.test(file)) {
@@ -86,9 +100,13 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
       for (const request of requests) {
         const target = await resolveId(environment, request, importer);
         if (!target) throw new Error(`Cannot resolve ${file} runtime import: ${request}`);
-        targets.push(target);
+        targets.push(runtimeTarget(target));
       }
-      graph.set(file, [...new Set(targets.map(target => relative(root, target).split(sep).join("/")))]);
+      const dependencies = new Set(targets.map(target => relative(root, target).split(sep).join("/")));
+      graph.set(file, [...dependencies]);
+      for (const dependency of dependencies) {
+        if (owner(dependency) && !dependency.includes("?") && sourceFile.test(dependency)) files.add(dependency);
+      }
     }
     return graph;
   } finally {
@@ -96,8 +114,9 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
   }
 }
 
-function owner(file: string): string {
-  return file.startsWith("website/") ? "website" : file.split("/")[1];
+function owner(file: string): string | undefined {
+  if (file.startsWith("website/")) return "website";
+  if (file.startsWith("src/")) return file.split("/")[1];
 }
 
 function violations(graph: Map<string, string[]>): string[] {
@@ -195,12 +214,38 @@ it("resolves local root URLs relative to each Vite project", async () => {
     [background]: 'console.log("extension worker");',
     [site]: loadWorker,
     [siteWorker]: 'console.log("website worker");',
-    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src"] }),
+    "src/vite-env.d.ts": '/// <reference types="vite/client" />',
+    "website/tsconfig.json": JSON.stringify({ extends: join(process.cwd(), "website/tsconfig.json"), include: ["src"] }),
   });
   const extension = await dependencyGraph(root);
   const website = await dependencyGraph(root, "website");
-  expect(extension.get(shared)).toEqual([background + "?worker"]);
-  expect(website.get(site)).toEqual([siteWorker + "?worker"]);
-  expect(violations(extension)).toEqual([`${shared} -> ${background}?worker`]);
+  expect(extension.get(shared)).toEqual([background]);
+  expect(website.get(site)).toEqual([siteWorker]);
+  expect(violations(extension)).toEqual([`${shared} -> ${background}`]);
   expect(violations(website)).toEqual([]);
+});
+
+it("follows website helpers outside src to their dependencies", async () => {
+  const entry = "website/src/main.ts", helper = "website/helper.ts", shared = "src/shared/facts.ts";
+  const background = "src/background/marker.ts";
+  const root = fixture({
+    "website/tsconfig.json": JSON.stringify({ extends: "../tsconfig.json", include: ["src"] }),
+    [entry]: 'import "../helper";',
+    [helper]: 'export * from "../src/shared/facts";',
+    [shared]: 'export const value = 1;',
+    [background]: 'export const marker = 2;',
+  });
+  const allowed = await dependencyGraph(root, "website");
+  expect(allowed.get(helper)).toEqual([shared]);
+  expect(violations(allowed)).toEqual([]);
+
+  writeFileSync(join(root, helper), 'export * from "../src/background/marker";');
+  const forbidden = await dependencyGraph(root, "website");
+  expect(violations(forbidden)).toEqual([`${helper} -> ${background}`]);
+
+  writeFileSync(join(root, entry), 'import url from "/helper.ts?worker&url"; new Worker(url);');
+  expect(violations(await dependencyGraph(root, "website"))).toEqual([`${helper} -> ${background}`]);
+
+  writeFileSync(join(root, entry), 'export { default as source } from "./main.ts?raw";');
+  expect(violations(await dependencyGraph(root, "website"))).toEqual([]);
 });
