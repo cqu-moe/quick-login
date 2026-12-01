@@ -1,11 +1,10 @@
 // @vitest-environment node
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
-import { API, type Project } from "typescript/unstable/sync";
-import { SyntaxKind } from "typescript/unstable/ast";
-import { isStringLiteral } from "typescript/unstable/ast/is";
+import { dirname, join, posix, relative, sep } from "node:path";
+import { API } from "typescript/unstable/sync";
 import { normalizePath, parseSync, Visitor } from "vite";
 import manifest from "../../public/manifest.json";
+import { compilerDependencies } from "./typescript-dependencies";
 import { viteDependencies } from "./vite-dependencies";
 import { expect, it, onTestFinished } from "vitest";
 
@@ -37,40 +36,6 @@ function checkExplicitImports(file: string, source: string): void {
   }).visit(parsed.program);
 }
 
-// TypeScript sees declarations and imports erased by the browser build.
-function compilerTargets(project: Project, root: string, importer: string, runtimeRequests: ReadonlySet<string> | undefined): string[] {
-  const file = project.program.getSourceFile(join(root, importer));
-  if (!file) {
-    if (/\.[cm]?tsx?$/.test(importer)) {
-      throw new Error(`${importer} is outside ${relative(root, project.configFileName)}; include it to check its type imports`);
-    }
-    return [];
-  }
-  const imports = file.imports.filter(isStringLiteral);
-  const symbols = project.checker.getSymbolAtLocation(imports);
-  const targets = file.referencedFiles.map(reference => {
-    const path = resolve(dirname(file.fileName), reference.fileName);
-    // Extensionless path directives use classic script extensions in compiler order.
-    const suffixes = extname(path) ? [""] : [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
-    for (const suffix of suffixes) {
-      const target = project.program.getSourceFile(path + suffix);
-      if (target) return target.fileName;
-    }
-    throw new Error(`Cannot resolve ${importer} path reference: ${reference.fileName}`);
-  });
-  for (const [index, symbol] of symbols.entries()) {
-    if (!symbol && !runtimeRequests?.has(imports[index].text)) {
-      throw new Error(`Cannot resolve ${importer} type dependency: ${imports[index].text}`);
-    }
-    for (const declaration of symbol?.declarations ?? []) {
-      const source = declaration.resolve()!.getSourceFile();
-      // An ambient declaration in the importer itself adds no file dependency.
-      if (source.fileName !== file.fileName || declaration.kind === SyntaxKind.SourceFile) targets.push(source.fileName);
-    }
-  }
-  return targets.filter(target => !normalizePath(target).includes("/node_modules/"));
-}
-
 async function dependencyGraph(root: string, projectDir = "."): Promise<Map<string, string[]>> {
   const projectRoot = join(root, projectDir);
   const configFile = join(projectRoot, "tsconfig.json");
@@ -86,6 +51,7 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
     const snapshot = compiler.updateSnapshot({ openProjects: [configFile] });
     const project = snapshot.getProject(configFile);
     if (!project) throw new Error(`Cannot open ${configFile}`);
+    const compilerTargets = compilerDependencies(project, root);
     // Iterating a Set visits newly discovered modules once, including helpers outside src.
     for (const file of files) {
       const importer = normalizePath(join(root, file));
@@ -94,7 +60,7 @@ async function dependencyGraph(root: string, projectDir = "."): Promise<Map<stri
         // A type-only reference can lead to source the first build did not load.
         if (!declarationFile.test(file) && !runtime.imports.has(importer)) await runtime.scan([importer]);
         checkExplicitImports(file, readFileSync(importer, "utf8"));
-        targets.push(...compilerTargets(project, root, file, runtime.requests.get(importer)));
+        targets.push(...compilerTargets(file, runtime.requests.get(importer)));
       }
       targets.push(...(runtime.imports.get(importer) ?? []));
       const dependencies = new Set(targets.map(target => relative(root, target).split(sep).join("/")));
@@ -234,7 +200,7 @@ it("accepts same-layer side-effect scripts and still requires erased types to re
     "src/shared/startup.ts": 'console.log("startup");',
   });
   const graph = await dependencyGraph(root);
-  expect(graph.get(entry)).toEqual(["src/shared/instrument.js", "src/shared/startup.ts"]);
+  expect(graph.get(entry)?.toSorted()).toEqual(["src/shared/instrument.js", "src/shared/startup.ts"]);
   expect(violations(graph)).toEqual([]);
 
   writeFileSync(join(root, entry), 'export type Missing = import("./missing").T;');
@@ -275,6 +241,20 @@ it("includes triple-slash path references in boundary and cycle checks", async (
   ]);
   writeFileSync(join(root, entry), '/// <reference path="./missing.d.ts" />');
   await expect(dependencyGraph(root)).rejects.toThrow(`${entry} path reference: ./missing.d.ts`);
+});
+
+it("resolves side-effect imports of declaration scripts without a module symbol", async () => {
+  const entry = "src/shared/view.d.ts", globals = "src/background/globals.d.ts";
+  const root = fixture({
+    "tsconfig.json": JSON.stringify({
+      extends: join(process.cwd(), "tsconfig.json"), include: ["src"],
+      compilerOptions: { paths: { "@globals": ["./src/background/globals.d.ts"] } },
+    }),
+    [entry]: 'import "vite/client"; import "@globals"; export type View = AppGlobals;',
+    [globals]: 'interface AppGlobals { value: number }',
+    "src/shared/main.ts": "export {};",
+  });
+  expect(violations(await dependencyGraph(root))).toEqual([`${entry} -> ${globals}`]);
 });
 
 it("resolves local root URLs relative to each Vite project", async () => {
