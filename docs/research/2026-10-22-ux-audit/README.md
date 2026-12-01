@@ -1,4 +1,6 @@
-> 以下为修复前审计记录。修复后的实现、测试与浏览器证据见 [修复验收](FIX-VERIFICATION.md)。原始失败日志和截图保留；诊断断言已随最终文案同步。
+> 以下为修复前审计记录。修复后的实现、测试与浏览器证据见 [修复验收](FIX-VERIFICATION.md)。原始失败日志和截图保留。
+>
+> 本目录原有的 `actions`、`content`、`transitions`、`reconnect` 四个诊断副本已删除。它们的断言已逐条并入活动测试 `src/popup/recovery.test.ts`、`src/background/content-ux.test.ts`、`src/background/ux-transitions.test.ts`、`src/background/external.test.ts`，并由本目录的 `vitest.config.ts` 复跑。历史副本首次入库于修复提交 `11cf5d8`，当时已全部通过；修复前的 10 失败 / 1 通过只有本目录的 [transition-results.txt](transition-results.txt) 日志，没有对应 Git 快照。
 
 # QuickLogin UX 审计 · 2026-10-22
 
@@ -146,18 +148,30 @@
 
 ## 复现与边界
 
-在仓库根目录执行：
+当前回归（仓库根目录；运行本审计对应的四组活动测试，默认 `pnpm test` 也会包含它们）：
 
 ```sh
-npm test
-npx tsc --noEmit -p docs/research/2026-10-22-ux-audit/tsconfig.json
-npx vitest run --config docs/research/2026-10-22-ux-audit/vitest.config.ts --reporter=verbose
-npx vite --host 127.0.0.1 --port 4175
+pnpm exec vitest run --config docs/research/2026-10-22-ux-audit/vitest.config.ts --reporter=verbose
+```
+
+复现 `11cf5d8` 入库时的 11 项诊断（该提交使用 npm lockfile；在仓库外的独立工作树中检出，勿改动当前工作区）：
+
+```sh
+git worktree add ../quicklogin-ux-audit-11cf5d8 11cf5d8
+cd ../quicklogin-ux-audit-11cf5d8
+npm ci
+npm exec vitest run --config docs/research/2026-10-22-ux-audit/vitest.config.ts --reporter=verbose
+```
+
+预览页面（加载当前 popup 实现，消息和状态为合成）：
+
+```sh
+pnpm exec vite --host 127.0.0.1 --port 4175
 ```
 
 预览地址：`http://127.0.0.1:4175/docs/research/2026-10-22-ux-audit/preview.html`。
 
-诊断日志见 [transition-results.txt](transition-results.txt)。这些红灯对应待修行为，不应改为断言错误现状来制造通过。完成修复后应把有效回归迁入对应正常测试，并更新此审计记录。
+诊断日志见 [transition-results.txt](transition-results.txt)。这些红灯对应当时待修行为，现已由上述活动测试覆盖并保持通过；历史副本不再随当前源码维护。
 
 未验证生产部署版本、用户已安装的 Chrome 扩展版本、真实 OAuth/学校登录、真实外来 Cookie、长期网络恢复、商店发布及辅助技术实机表现。未执行产品构建/发布，因为本轮未修改生产实现。默认测试通过与真实流程可用是不同证据。
 
