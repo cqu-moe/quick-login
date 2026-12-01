@@ -5,7 +5,7 @@ import * as api from "./api-v3";
 import { localCookieState } from "./local-report";
 import { clearDeviceAuthorization } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
-import { clearOwnedCookies, inspectManagedCookies, inspectLocalTgc, hasManagedSwitch, snapshotLocalTgc } from "./cookie-store";
+import { applyEnvelope, clearOwnedCookies, inspectManagedCookies, inspectLocalTgc, hasManagedSwitch, snapshotLocalTgc } from "./cookie-store";
 import { withUpdateGuard } from "./updates";
 import {
   captureQuickloginOperation,
@@ -20,13 +20,8 @@ type SyncRunResult = {
   noOp?: boolean;
   suppressSyncEvent?: boolean;
 };
-export type EnvelopeWriter = (envelope: ExportEnvelope,
-  options: { localGeneration: number; allowForeignOnce: boolean }) => Promise<"applied" | "foreign_session" | "cancelled">;
-let writer: EnvelopeWriter = async () => { throw new api.ApiFailure("LOCAL_WRITE_FAILED"); };
 let syncFlight: Promise<void> | null = null;
 const pendingReasons = new Set<SyncReason>();
-
-export function setEnvelopeWriter(next: EnvelopeWriter): void { writer = next; }
 
 async function schedule(when: number): Promise<void> {
   await chrome.alarms.create(`${SYNC_ALARM}-retry`, { when: Math.max(Date.now() + 30_000, when) });
@@ -290,7 +285,7 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       envelope,
       startedAt: Date.now(),
     };
-    const applied = await writer(envelope,{ localGeneration:generationFence,
+    const applied = await applyEnvelope(envelope,{ localGeneration:generationFence,
       allowForeignOnce:hasManagedSwitch(await readLocalState()) });
     const applyTelemetry = activeApply;
     activeApply = null;

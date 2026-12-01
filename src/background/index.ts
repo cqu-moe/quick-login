@@ -5,13 +5,10 @@ import { SYNC_ALARM, SYNC_PERIOD_MINUTES } from "../shared/config";
 import { handleContentMessage, handleMessage } from "./messages";
 import type { BackgroundMessage, ContentMessage, LoginRecoveryResult } from "../shared/messages";
 import { sync } from "./sync";
-import { applyEnvelope, recoverInterruptedWrite } from "./cookie-store";
-import { setEnvelopeWriter } from "./sync";
+import { recoverInterruptedWrite } from "./cookie-store";
 import { handleExternalMessage } from "./external";
 import { recoverInterruptedConnection } from "./connection";
 import { applyAvailableUpdate, checkForExtensionUpdate, withUpdateGuard } from "./updates";
-
-setEnvelopeWriter(applyEnvelope);
 
 function contentFallback(error: unknown): LoginRecoveryResult {
   if (error instanceof Error && error.message === "FORBIDDEN") return { kind: "idle" };

@@ -3,9 +3,10 @@ import {installChromeFake} from "../../../src/test/chrome-fake";
 import {snapshot,envelope,receipt} from "../../../src/test/protocol-fixtures";
 import {initialLocalState,LOCAL_STATE_KEY,readLocalState,updateLocalState} from "../../../src/background/storage";
 import * as api from "../../../src/background/api-v3";
-import {setEnvelopeWriter,sync} from "../../../src/background/sync";
+import * as cookieStore from "../../../src/background/cookie-store";
+import {sync} from "../../../src/background/sync";
 import {handleMessage} from "../../../src/background/messages";
-import {derivePopupView} from "../../../src/popup/view-model";
+import {derivePopupView} from "../../../src/shared/popup-view";
 import {QuickloginLoginBrokerClient} from "auth-source/services/quicklogin/login-broker-client";
 
 beforeEach(async()=>{
@@ -24,7 +25,7 @@ beforeEach(async()=>{
     const local=await readLocalState();return {accepted:true,exportId:applied.exportId,acceptedTuple:applied,
       reportEpoch:local.reportEpoch,clientReportSeq:local.clientReportSeq,receivedAt:Date.now(),reasonCode:null,snapshot:snapshot()};
   });
-  setEnvelopeWriter(vi.fn().mockResolvedValue("applied"));
+  vi.spyOn(cookieStore,"applyEnvelope").mockResolvedValue("applied");
 });
 it("R1: a failed observation cannot claim current readiness",async()=>{
   vi.mocked(api.reconcile).mockRejectedValue(new TypeError("synthetic network failure"));
