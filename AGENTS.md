@@ -4,6 +4,7 @@
 
 - 修改用户可见扩展行为、QuickLogin 服务行为、版本或发布流程前，读 [发布约定](docs/agents/release.md)。
 - 修改协议、设备授权、恢复或 Cookie 同步前，读 [协议设计](docs/superpowers/specs/2026-09-15-quicklogin-020-protocol-design.md) 与相关测试；保留外来 Cookie 所有权和过期任务撤销边界。
+- 跨运行环境改动或并行拆分任务前，按[架构地图](docs/agents/architecture.md)确认状态所有者与验证入口。
 - 构建及加载目录见 [README](README.md)；`experiment/` 是历史材料。
 - 在独立 worktree 工作，复用前确认它属于当前任务且无无关修改。Git push、本地 ZIP、浏览器加载、Worker 部署和商店发布分别记录；Chrome Web Store 操作需明确授权。
 

@@ -40,7 +40,7 @@ unzip -t quicklogin-website-*.zip
 触发与并发规则：
 
 - PR 使用 `pull_request`；同源分支的普通 push 不再触发第二份 Checks，避免重复。
-- main push 和 `workflow_dispatch` 使用 `checks-<ref>` 并发组，新运行可取消旧运行。
+- PR 按 PR 编号分组，新运行可取消同一 PR 的旧检查。main push 和手动运行各按 run ID 分组，执行中的检查会继续。
 - `verify` 20 分钟超时；发布 select/publish 分别 5/30 分钟，回滚 10 分钟。
 - 发布与回滚共享 `quicklogin-canary-publish` 并发组且不取消进行中的操作，保留现有互斥。
 
