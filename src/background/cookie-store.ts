@@ -1,3 +1,4 @@
+import { SCHOOL_LOGIN_PATHS, SCHOOL_SSO_ORIGIN } from "../shared/school-login";
 import type { CookieEnvelope, ExportedCookie, LocalState, ManagedCookie } from "../shared/contracts";
 import { validateCookieEnvelope } from "../shared/cookie-validation";
 import { readLocalState, updateLocalState, updateLocalStateWith } from "./storage";
@@ -11,8 +12,6 @@ import {
   type CookieJournal,
   type CookieSnapshots,
 } from "./cookie-journal";
-
-const SSO_URL = "https://sso.cqu.edu.cn";
 
 class SyncError extends Error {
   constructor(
@@ -41,7 +40,7 @@ async function digestCookie(cookie: Pick<chrome.cookies.Cookie,
 }
 
 function cookieUrl(path: string): string {
-  return `${SSO_URL}${path.startsWith("/") ? path : `/${path}`}`;
+  return `${SCHOOL_SSO_ORIGIN}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
 async function normalStoreId(): Promise<string> {
@@ -167,7 +166,7 @@ async function rollback(journal: CookieJournal, snapshots: CookieSnapshots | nul
 
 async function localTgcCandidates(): Promise<chrome.cookies.Cookie[]> {
   const storeId = await normalStoreId();
-  const urls = [`${SSO_URL}/login`, `${SSO_URL}/authserver/login`];
+  const urls = SCHOOL_LOGIN_PATHS.map(path => `${SCHOOL_SSO_ORIGIN}${path}`);
   const [lists, singles] = await Promise.all([
     Promise.all([
       chrome.cookies.getAll({ name: "SOURCEID_TGC", storeId }),

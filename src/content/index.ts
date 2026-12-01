@@ -1,7 +1,7 @@
 import { detectLoginForm } from "./login-page";
 import { renderStatusBanner } from "./status-banner";
 import { sendUiMessage } from "../shared/ui-message";
-import type { ContentAction, ContentMessage, LoginRecoveryResult } from "../shared/messages";
+import { MANUAL_MODE, type ContentAction, type ContentMessage, type LoginRecoveryResult } from "../shared/messages";
 
 const CHECK_INTERVAL = 5_000;
 const STATE_REFRESH_DEBOUNCE_MS = 150;
@@ -58,11 +58,6 @@ async function send(message: ContentMessage): Promise<void> {
     }
   }
 }
-const MANUAL_MODE: LoginRecoveryResult = {
-  kind: "manual_required",
-  message: "已切换为手动登录，可直接在下方输入。",
-  action: { type: "RETRY_AUTOMATIC", label: "恢复快捷登录" },
-};
 
 function act(type: ContentAction): void {
   if (!active || pending) return;

@@ -1,3 +1,4 @@
+import { SCHOOL_SSO_ORIGIN } from "../shared/school-login";
 import type { LocalState } from "../shared/contracts";
 import { sameTuple, tupleForSnapshot } from "../shared/protocol-v3.generated";
 import { readLocalState, updateLocalState } from "./storage";
@@ -22,7 +23,7 @@ export async function onSchoolTabUpdated(
   if (change.status !== "complete") return;
   // Our SSO host permission exposes its URL without the broad tabs permission.
   // URLs on other hosts can be omitted; no URL is stored or interpreted as success.
-  if (tab.url?.startsWith("https://sso.cqu.edu.cn/")) return;
+  if (tab.url?.startsWith(`${SCHOOL_SSO_ORIGIN}/`)) return;
   await forgetSchoolPage(tabId);
 }
 

@@ -35,3 +35,9 @@ export type LoginRecoveryResult =
   | { kind: "recovering"; message: string; action?: { type: ContentAction; label: string } | null }
   | { kind: "navigating" }
   | { kind: "manual_required"; message: string; action?: { type: ContentAction; label: string } | null };
+
+export const MANUAL_MODE: LoginRecoveryResult = {
+  kind: "manual_required",
+  message: "已切换为手动登录，可直接在下方输入。",
+  action: { type: "RETRY_AUTOMATIC", label: "恢复快捷登录" },
+};

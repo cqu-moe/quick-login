@@ -1,3 +1,4 @@
+import { SCHOOL_SSO_HOST } from "../shared/school-login";
 import { configureTrustedStorage, LOCAL_STATE_KEY, readLocalState } from "./storage";
 import { forgetSchoolPage, notifySchoolPages, onSchoolTabUpdated } from "./school-recovery";
 import type { LocalState } from "../shared/contracts";
@@ -66,7 +67,7 @@ chrome.runtime.onMessage.addListener((message: BackgroundMessage | ContentMessag
     void withUpdateGuard(() => handleMessage(message as BackgroundMessage).then(sendResponse,()=>sendResponse({accepted:false})));
     return true;
   }
-  if (sender.tab && senderUrl?.protocol === "https:" && senderUrl.hostname === "sso.cqu.edu.cn") {
+  if (sender.tab && senderUrl?.protocol === "https:" && senderUrl.hostname === SCHOOL_SSO_HOST) {
     void withUpdateGuard(() => handleContentMessage(message as ContentMessage,sender)
       .then(sendResponse, error => sendResponse(contentFallback(error))));
     return true;

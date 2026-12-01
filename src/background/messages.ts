@@ -1,3 +1,4 @@
+import { isSchoolLoginUrl, SCHOOL_SSO_ORIGIN } from "../shared/school-login";
 import { requestConnection } from "./connection";
 import {
   enterManualMode,
@@ -9,7 +10,7 @@ import {
   sync,
 } from "./sync";
 import { readLocalState } from "./storage";
-import { CONTENT_MESSAGE_TYPES, type BackgroundMessage, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
+import { CONTENT_MESSAGE_TYPES, MANUAL_MODE, type BackgroundMessage, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
 import { config } from "../shared/config";
 import { localReport } from "./local-report";
 import { hasManagedSwitch } from "./cookie-store";
@@ -50,9 +51,7 @@ function validSsoSender(sender: chrome.runtime.MessageSender): sender is chrome.
   url: string;
 } {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.tab.id === undefined || !sender.url) return false;
-  const url = new URL(sender.url);
-  return url.protocol === "https:" && url.hostname === "sso.cqu.edu.cn" &&
-    (url.pathname === "/login" || url.pathname === "/authserver/login");
+  return isSchoolLoginUrl(new URL(sender.url));
 }
 
 async function processContentMessage(
@@ -66,7 +65,7 @@ async function processContentMessage(
   }
   if (message.type === "ENTER_MANUAL") {
     await enterManualMode();
-    return { kind: "manual_required", message: "已切换为手动登录，可直接在下方输入。", action:{type:"RETRY_AUTOMATIC",label:"恢复快捷登录"} };
+    return MANUAL_MODE;
   }
   const page = {tabId:sender.tab.id,documentId:sender.documentId ?? null};
   if (message.type === "RETRY_AUTOMATIC") {
@@ -76,7 +75,7 @@ async function processContentMessage(
   if (isObservation) await observeSchoolLogin(page);
   let after = await readLocalState();
   if (after.manualOverride) {
-    return {kind:"manual_required",message:"已切换为手动登录，可直接在下方输入。",action:{type:"RETRY_AUTOMATIC",label:"恢复快捷登录"}};
+    return MANUAL_MODE;
   }
   if (after.loginRecovery?.failed) {
     return {kind:"manual_required",message:"快捷登录未成功，请在学校页面手动登录，或重试快捷登录。"};
@@ -193,7 +192,7 @@ export async function handleMessage(message: BackgroundMessage) {
     }
     case "OPEN_SCHOOL_MANUAL":
       await enterManualMode();
-      await chrome.tabs.create({url:"https://sso.cqu.edu.cn/login"}); return {ok:true};
+      await chrome.tabs.create({url:`${SCHOOL_SSO_ORIGIN}/login`}); return {ok:true};
     case "SYNC": {
       const startedAt = Date.now();
       void retryAutomaticNow().then(started => {
