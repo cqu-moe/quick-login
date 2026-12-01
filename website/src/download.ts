@@ -1,3 +1,5 @@
+import { API_PATHS, config } from "../../src/shared/config";
+
 export type DownloadState = "signedOut" | "eligible" | "ineligible";
 interface PublicRelease {
   version: string;
@@ -7,11 +9,10 @@ interface PublicRelease {
   publishedAt: string;
   notes: string[];
 }
-const auth = "https://auth.cqu.moe";
 const api =
   import.meta.env.DEV && import.meta.env.VITE_PREVIEW_API
     ? import.meta.env.VITE_PREVIEW_API
-    : `${auth}/api/v1/cqu/quicklogin`;
+    : `${config.authOrigin}${API_PATHS.quicklogin}`;
 const versionPattern =
   /^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$/;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -125,7 +126,7 @@ export function mountDownloads(root: ParentNode): () => void {
       hint.textContent = message;
       retry.hidden = !message;
       if (state === "signedOut") {
-        const login = new URL("/login", auth);
+        const login = new URL("/login", config.authOrigin);
         const target = new URL("https://quicklogin.cqu.moe/download/");
         if (release && new URL(location.href).searchParams.has("version"))
           target.searchParams.set("version", release.version);

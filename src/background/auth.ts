@@ -1,7 +1,7 @@
 import { API_PATHS, AUTH_ISSUER, config, DEVICE_SCOPE } from "../shared/config";
 import type { ApiError } from "../shared/contracts";
 import { clientMetadata } from "../shared/client-metadata";
-import { parseApiResponse, parseRegistrationResponse, type ReasonCode } from "../shared/protocol-v3.generated";
+import { PROTOCOL_VERSION, parseApiResponse, parseRegistrationResponse, type ReasonCode } from "../shared/protocol-v3.generated";
 import { readLocalState, updateLocalState, updateLocalStateWith } from "./storage";
 import {
   captureQuickloginOperation,
@@ -166,9 +166,9 @@ async function registerSavedAuthorization(resume?: ResumeContext): Promise<boole
   const localGeneration = local.localGeneration;
   let response: Response;
   try {
-    response = await authorizedFetch("/api/v1/cqu/quicklogin/registrations", {
+    response = await authorizedFetch(`${API_PATHS.quicklogin}/registrations`, {
       method: "POST",
-      body: JSON.stringify({ protocolVersion:3,requestId:crypto.randomUUID(),registrationId:local.registrationId,
+      body: JSON.stringify({ protocolVersion:PROTOCOL_VERSION,requestId:crypto.randomUUID(),registrationId:local.registrationId,
         client:clientMetadata(local),deviceName:deviceMetadata().deviceName,
         ...(local.deviceId ? { deviceId:local.deviceId } : {}),
         ...(resume ? { resumeTicket:resume.resumeTicket,deviceId:resume.deviceId } : {}) }),

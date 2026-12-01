@@ -1,16 +1,16 @@
 import {
+  MAX_EXPORT_BYTES, MAX_JSON_BYTES, PROTOCOL_VERSION,
   parseApiProblem, parseApiResponse, parseCapabilities, parseExportEnvelope,
   parseOperationResponse, parseReceiptAck, parseReconcileResponse, parseDeviceSnapshot, tupleForSnapshot, sameTuple,
   type ActionCode, type DeviceSnapshot, type ExportEnvelope, type OperationCommand,
   type ReasonCode, type Receipt, type ReconcileResponse,
 } from "../shared/protocol-v3.generated";
 import { clientMetadata } from "../shared/client-metadata";
-import { config } from "../shared/config";
+import { API_PATHS, config } from "../shared/config";
 import { authorizedFetch } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
 import type { LocalState } from "../shared/contracts";
 
-const BASE = "/api/v1/cqu/quicklogin";
 export class ApiFailure extends Error {
   constructor(public readonly code: ReasonCode, public readonly retryAt: number | null = null,
     public readonly action: ActionCode = "reconcile") {
@@ -31,7 +31,7 @@ export function localCookieState(state: LocalState) {
   return "unknown" as const;
 }
 
-async function decode<T>(response: Response, parser: (value: unknown) => T, maxBytes = 64 * 1024): Promise<T> {
+async function decode<T>(response: Response, parser: (value: unknown) => T, maxBytes = MAX_JSON_BYTES): Promise<T> {
   let text: string;
   try {
     const reader = response.body?.getReader();
@@ -73,7 +73,7 @@ async function decode<T>(response: Response, parser: (value: unknown) => T, maxB
 
 async function post<T>(state: LocalState, path: string, body: unknown, parser: (value: unknown) => T, maxBytes?: number): Promise<T> {
   if (state.authorization === "authorizing") throw new ApiFailure("OPERATION_CANCELLED");
-  return decode(await authorizedFetch(`${BASE}${path}`, {
+  return decode(await authorizedFetch(`${API_PATHS.quicklogin}${path}`, {
     method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
   }, state.authGeneration), parser, maxBytes);
 }
@@ -84,7 +84,7 @@ function devicePath(state: LocalState): string {
 }
 
 export async function capabilities() {
-  return decode(await fetch(`${config.authOrigin}${BASE}/capabilities`, {
+  return decode(await fetch(`${config.authOrigin}${API_PATHS.quicklogin}/capabilities`, {
     credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10_000),
   }), parseCapabilities);
 }
@@ -92,7 +92,7 @@ export async function capabilities() {
 async function sendReconcile(state: LocalState): Promise<ReconcileResponse> {
   const snapshot = state.snapshot;
   const result=await post(state, `${devicePath(state)}/reconcile`, {
-    protocolVersion: 3, requestId: crypto.randomUUID(), client: clientMetadata(state),
+    protocolVersion: PROTOCOL_VERSION, requestId: crypto.randomUUID(), client: clientMetadata(state),
     observed: snapshot ? {
       generation: snapshot.versions.generation, bindingEpoch: snapshot.versions.bindingEpoch,
       credentialRevision: snapshot.versions.credentialRevision, sessionVersion: snapshot.versions.sessionVersion,
@@ -161,7 +161,7 @@ export async function operate(command: OperationCommand, snapshot: DeviceSnapsho
   const expected = tupleForSnapshot(snapshot);
   if (!expected) throw new ApiFailure("RECONCILING");
   return post(state, `${devicePath(state)}/operations`, {
-    protocolVersion: 3, requestId: crypto.randomUUID(), command, idempotencyKey, expected,
+    protocolVersion: PROTOCOL_VERSION, requestId: crypto.randomUUID(), command, idempotencyKey, expected,
     ...(enabled === undefined ? {} : { enabled }),
   }, parseOperationResponse);
 }
@@ -171,14 +171,14 @@ export async function exportSession(snapshot: DeviceSnapshot): Promise<ExportEnv
   const expected = tupleForSnapshot(snapshot);
   if (!expected) throw new ApiFailure("RECONCILING");
   return post(state, `${devicePath(state)}/exports`, {
-    protocolVersion: 3, requestId: crypto.randomUUID(), expected,
-  }, parseExportEnvelope, 256 * 1024);
+    protocolVersion: PROTOCOL_VERSION, requestId: crypto.randomUUID(), expected,
+  }, parseExportEnvelope, MAX_EXPORT_BYTES);
 }
 
 export async function acknowledge(receipt: Receipt) {
   const state = await updateLocalState((current) => ({ ...current, clientReportSeq: current.clientReportSeq + 1 }));
   const ack=await post(state, `${devicePath(state)}/receipts`, {
-    protocolVersion: 3, requestId: crypto.randomUUID(), reportEpoch: state.reportEpoch,
+    protocolVersion: PROTOCOL_VERSION, requestId: crypto.randomUUID(), reportEpoch: state.reportEpoch,
     clientReportSeq: state.clientReportSeq, receipt,
   }, parseReceiptAck);
   if (ack.exportId !== receipt.exportId || ack.reportEpoch !== state.reportEpoch || ack.clientReportSeq !== state.clientReportSeq ||

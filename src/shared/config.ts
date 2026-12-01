@@ -1,12 +1,12 @@
 export const config = {
   authOrigin: "https://auth.cqu.moe",
   clientId: "cqu-quicklogin-chrome",
-  protocolVersion: 3 as const,
 };
 
-export const AUTH_ISSUER = "https://auth.cqu.moe/api/auth";
+export const AUTH_ISSUER = `${config.authOrigin}/api/auth`;
 
 export const API_PATHS = {
+  quicklogin: "/api/v1/cqu/quicklogin",
   oauthAuthorize: "/api/v1/auth/oauth2/authorize",
   oauthToken: "/api/v1/auth/oauth2/token",
 } as const;

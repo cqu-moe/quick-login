@@ -1,6 +1,6 @@
 import type { LocalState, RecoveryRound } from "../shared/contracts";
 import { PREPARING_SYNC_DELAY_MS, SYNC_ALARM } from "../shared/config";
-import { REASON_CODES, sameTuple, tupleForSnapshot, type DeviceSnapshot, type ExportEnvelope, type ReasonCode } from "../shared/protocol-v3.generated";
+import { PROTOCOL_VERSION, REASON_CODES, sameTuple, tupleForSnapshot, type DeviceSnapshot, type ExportEnvelope, type ReasonCode } from "../shared/protocol-v3.generated";
 import * as api from "./api-v3";
 import { clearDeviceAuthorization } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
@@ -129,7 +129,7 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
   try {
     if (reason === "startup" || local.protocolSupport !== "supported" || !local.snapshot) {
       const capabilities = await api.capabilities();
-      if (!capabilities.supportedProtocolVersions.includes(3) || !capabilities.features.reconcile || !capabilities.features.receipts) {
+      if (!capabilities.supportedProtocolVersions.includes(PROTOCOL_VERSION) || !capabilities.features.reconcile || !capabilities.features.receipts) {
         await updateLocalState((state) => ({ ...state,protocolSupport:"service_upgrading",observation:"stale" }));
         await schedule(Date.now()+60_000);
         return { outcome: "partial" };
