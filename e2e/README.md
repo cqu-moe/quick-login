@@ -82,6 +82,8 @@ Chromium 桌面扩展 E2E 不代表手机真机、权限弹窗、完整后台生
 
 学校替身沿用固定 Auth 的真实 Container/Workflow 观察 wrapper 和 Dockerfile，增加私有外部学校 HTTP transport 及业务页。学校浏览器和扩展浏览器访问同一个设备学校会话注册表；不伪造 chrome.cookies、不 mock 内部 Auth、不 seed ready。准备仅包括合成邀请/验证账号、经实际强认证管理员 quota preview/apply 授予额度、经实际学校绑定入口完成前置绑定。准备会话不注入扩展，扩展仍走真实 OAuth。
 
+教务页替身 `e2e/school/school.py` 只根据当前模拟学校会话决定是否返回排课页面，页面保留组件的 `getRequest` 和 `postJsonRequest`。测试不在浏览器本地存储中预写教务访问令牌。扩展的验收依据是实际 Cookie 写入、回执和页面恢复，不能用旧令牌是否存在判断登录结果。工作台和排课页采集由 Auth 与 Schedule 的集成测试覆盖。
+
 固定 Auth 的 Turnstile 脚本和邮件解析工具由测试环境直接复用。原生授权窗口经本地 TLS 代理加载验证码替身，只有脚本的精确路径可用；siteverify 仍检查合成密钥与一次性 token，生产 Turnstile 校验保持开启。管理员额度准备完成真实 MFA 和 admin-purpose challenge 后才调用策略接口。
 
 学校 Chrome 等待验证码时读取真实 `/proc` 启动参数，并在本轮宿主内存保留观测；容器空闲休眠不会抹掉已采集证据。收尾继续核对当前进程、profile、容器与 proxy 清理，以及所有已观测浏览器的安全参数。重启后的相同 PID 不覆盖旧观测。
