@@ -6,7 +6,11 @@ import { beginConnection, completeLogin, connectExtensionBrowser, openPopup, req
 
 export async function controlSchool(changes?: Record<string, unknown>) {
   const response = await fetch(`${requiredControl()}/school`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes }), signal: AbortSignal.timeout(120_000) });
-  if (!response.ok) throw new Error(`External school control failed (${response.status})`);
+  if (!response.ok) {
+    const { error } = await response.json() as { error?: string };
+    const transport = error?.match(/^School fixture transport failed \(\d+, control\)/)?.[0] ?? "control unavailable";
+    throw new Error(`External school control failed (${response.status}, ${Object.keys(changes ?? {}).join(",") || "read"}, ${transport})`);
+  }
   return response.json() as Promise<{ events: Array<{ kind: string }>; profiles: number; chromeProcesses: number }>;
 }
 export async function until<T>(read: () => Promise<T>, match: (value: T) => boolean, timeout = 120_000): Promise<T> {
