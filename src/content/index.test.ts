@@ -45,7 +45,7 @@ beforeEach(()=>{
 });
 afterEach(()=>{window.dispatchEvent(new Event("pagehide"));vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals();});
 it.each(["click", "dispatchEvent", "input"])("ignores page-script %s instead of authorizing an extension action",async method=>{
- const send=vi.fn(async()=>({kind:"manual_required",message:"请重试。"}));
+ const send=vi.fn(async()=>({kind:"attention",message:"请重试。"}));
  Object.assign(chrome.runtime,{sendMessage:send});
  await import("./index");await vi.advanceTimersByTimeAsync(0);
  const button=document.querySelector<HTMLButtonElement>('#cqu-quicklogin-status button')!;
@@ -56,8 +56,8 @@ it.each(["click", "dispatchEvent", "input"])("ignores page-script %s instead of 
  await vi.advanceTimersByTimeAsync(0);
  expect(send.mock.calls).toEqual([[{type:"LOGIN_FORM_VISIBLE"}]]);
 });
-it("stops automatic checks after manual_required until explicit retry",async()=>{
- const send=vi.fn(async()=>({kind:"manual_required",message:"手动登录"}));
+it("stops automatic checks after attention until explicit retry",async()=>{
+ const send=vi.fn(async()=>({kind:"attention",message:"手动登录"}));
  Object.assign(chrome.runtime,{sendMessage:send});
  await import("./index");
  await vi.advanceTimersByTimeAsync(6000);
@@ -131,32 +131,18 @@ it("unlocks a stalled request with a manual fallback and ignores late replies",a
  await vi.advanceTimersByTimeAsync(0);
  expect(document.body.textContent).not.toContain("正在恢复快捷登录");
 });
-it("does not show stale automatic progress after the user starts typing",async()=>{
- let finish!: (value: unknown)=>void;
- const send=vi.fn(async(message:{type:string})=>{
-  if(message.type==="LOGIN_FORM_VISIBLE") return new Promise(resolve=>{finish=resolve;});
-  return {kind:"manual_required",message:"已切换为手动登录，可直接在下方输入。",
-   action:{type:"RETRY_AUTOMATIC",label:"恢复快捷登录"}};
- });
- Object.assign(chrome.runtime,{sendMessage:send});
+it("keeps automatic recovery active when the user types", async () => {
+ const send = vi.fn(async () => ({ kind: "recovering", message: "正在恢复快捷登录。" }));
+ Object.assign(chrome.runtime, { sendMessage: send });
  await import("./index");
  await vi.advanceTimersByTimeAsync(0);
- userEvent(document.querySelector("input")!,"input");
- expect(document.body.textContent).toContain("已切换为手动登录，可直接在下方输入。");
- const retry=document.querySelector<HTMLButtonElement>('[data-action="RETRY_AUTOMATIC"]')!;
- expect(retry.textContent).toBe("恢复快捷登录");
- expect(document.getElementById("cqu-quicklogin-status")!.getAttribute("aria-busy")).toBe("true");
- expect(retry.getAttribute("aria-disabled")).toBe("true");
- expect([...document.querySelectorAll<HTMLButtonElement>("#cqu-quicklogin-status button:not([hidden])")]
-  .map(button=>button.dataset.action))
-  .toEqual(["RETRY_AUTOMATIC"]);
- finish({kind:"navigating"});
- await vi.advanceTimersByTimeAsync(0);
- expect(document.body.textContent).not.toContain("正在恢复快捷登录");
- expect(document.body.textContent).toContain("已切换为手动登录，可直接在下方输入。");
+ userEvent(document.querySelector("input")!, "input");
+ await vi.advanceTimersByTimeAsync(5000);
+ expect(send.mock.calls).toEqual([[{ type: "LOGIN_FORM_VISIBLE" }], [{ type: "CHECK_STATE" }]]);
+ expect(document.body.textContent).toContain("请先关闭 QuickLogin 开关");
 });
 it("keeps the current action in isolated memory when page attributes change",async()=>{
- const result={kind:"manual_required",message:"需要重新连接。",action:{type:"LOGIN",label:"连接 Auth"}};
+ const result={kind:"attention",message:"需要重新连接。",action:{type:"LOGIN",label:"连接 Auth"}};
  const sent: string[]=[];
  Object.assign(chrome.runtime,{sendMessage:vi.fn(async(message:{type:string})=>{
   sent.push(message.type);return result;
@@ -164,22 +150,20 @@ it("keeps the current action in isolated memory when page attributes change",asy
  await import("./index");
  await vi.advanceTimersByTimeAsync(0);
  const banner=document.getElementById("cqu-quicklogin-status")!;
- const primary=banner.querySelector<HTMLButtonElement>("button:nth-child(1)")!;
- const manual=banner.querySelector<HTMLButtonElement>("button:nth-child(2)")!;
+ const primary=banner.querySelector<HTMLButtonElement>("button")!;
  expect(primary.dataset.action).toBe("LOGIN");
  expect(primary.textContent).toBe("连接 Auth");
- expect(manual.hidden).toBe(false);
  primary.dataset.action="SWITCH_TO_MANAGED";
  userEvent(primary,"click");
  await vi.advanceTimersByTimeAsync(0);
  expect(sent).toEqual(["LOGIN_FORM_VISIBLE","LOGIN"]);
  expect(document.getElementById("cqu-quicklogin-status")).toBe(banner);
 });
-it("keeps only manual login when recovery explicitly has no action",()=>{
- renderStatusBanner(document,{kind:"manual_required",message:"学校登录暂时不可用，请稍后再试。",action:null},vi.fn());
+it("shows the switch hint when recovery explicitly has no action",()=>{
+ renderStatusBanner(document,{kind:"attention",message:"学校登录暂时不可用，请稍后再试。",action:null},vi.fn());
  const buttons=[...document.querySelectorAll<HTMLButtonElement>("#cqu-quicklogin-status button:not([hidden])")];
- expect(buttons.map(button=>button.dataset.action)).toEqual(["ENTER_MANUAL"]);
- expect(buttons[0].textContent).toBe("手动登录");
+ expect(buttons).toHaveLength(0);
+ expect(document.body.textContent).toContain("请先关闭 QuickLogin 开关");
 });
 it("shows recovery progress and refreshes notified state without restarting login",async()=>{
  const states=installStateNotification();
@@ -195,9 +179,7 @@ it("shows recovery progress and refreshes notified state without restarting logi
  await vi.advanceTimersByTimeAsync(0);
  expect(states.storageListeners.size).toBe(0);
  expect(document.body.textContent).toContain("正在恢复快捷登录。");
- expect(document.querySelector<HTMLButtonElement>('[data-action="ENTER_MANUAL"]')!.hidden).toBe(false);
- expect(document.querySelector<HTMLButtonElement>('[data-action="RETRY_AUTOMATIC"]')!.hidden).toBe(true);
-
+ expect(document.querySelector("#cqu-quicklogin-status button")).toBeNull();
  for(let i=0;i<3;i++) states.notify("other-extension");
  await vi.advanceTimersByTimeAsync(150);
  expect(sent).toEqual(["LOGIN_FORM_VISIBLE"]);
@@ -211,14 +193,14 @@ it("shows recovery progress and refreshes notified state without restarting logi
  expect(sent).toEqual(["LOGIN_FORM_VISIBLE","GET_UI_STATE","CHECK_STATE"]);
  expect(document.body.textContent).toContain("正在恢复快捷登录，请稍候。");
 });
-it("lets notifications observe a popup retry after manual_required but not direct editing",async()=>{
+it("lets notifications observe a popup retry after attention even after direct editing",async()=>{
  const states=installStateNotification();
  const sent:string[]=[];
  Object.assign(chrome.runtime,{sendMessage:vi.fn(async(message:{type:string})=>{
   sent.push(message.type);
-  if(message.type==="LOGIN_FORM_VISIBLE") return {kind:"manual_required",message:"请手动登录。"};
+  if(message.type==="LOGIN_FORM_VISIBLE") return {kind:"attention",message:"请手动登录。"};
   if(message.type==="GET_UI_STATE") return {kind:"recovering",message:"正在应用重试结果。"};
-  return {kind:"manual_required",message:"已切换手动登录。"};
+  return {kind:"attention",message:"已切换手动登录。"};
  })});
  await import("./index");
  await vi.advanceTimersByTimeAsync(0);
@@ -231,10 +213,10 @@ it("lets notifications observe a popup retry after manual_required but not direc
  userEvent(document.querySelector("input")!,"input");
  await vi.advanceTimersByTimeAsync(0);
  for(let i=0;i<3;i++) states.notify();
- await vi.advanceTimersByTimeAsync(6000);
- expect(sent).toEqual(["LOGIN_FORM_VISIBLE","GET_UI_STATE","ENTER_MANUAL"]);
+ await vi.advanceTimersByTimeAsync(1200);
+ expect(sent).toEqual(["LOGIN_FORM_VISIBLE","GET_UI_STATE","GET_UI_STATE"]);
 });
-it.each(["recovering","manual_required"])("keeps a trailing read after a stale %s reply",async(kind)=>{
+it.each(["recovering","attention"])("keeps a trailing read after a stale %s reply",async(kind)=>{
  const states=installStateNotification();
  let finishGet!: (value:unknown)=>void;
  let getRequests=0;
@@ -259,7 +241,7 @@ it.each(["recovering","manual_required"])("keeps a trailing read after a stale %
 it("reads the latest recovery state on visibility return after missing a hidden-page notification",async()=>{
  const states=installStateNotification();
  const send=vi.fn(async(message:{type:string})=>message.type==="LOGIN_FORM_VISIBLE"
-  ? {kind:"manual_required",message:"请手动登录。"}
+  ? {kind:"attention",message:"请手动登录。"}
   : {kind:"recovering",message:"正在应用重试结果。"});
  Object.assign(chrome.runtime,{sendMessage:send});
  await import("./index");
@@ -282,12 +264,12 @@ it("resumes detection after a back/forward cache restore",async()=>{
  window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}));
  await vi.advanceTimersByTimeAsync(0);expect(send).toHaveBeenCalledTimes(1);
 });
-it("moves focus to the remaining manual action when retry starts navigation",async()=>{
+it("moves focus to the banner when retry starts navigation",async()=>{
  Object.assign(chrome.runtime,{sendMessage:vi.fn(async(message:{type:string})=>message.type==="RETRY_AUTOMATIC"
-  ? {kind:"navigating"} : {kind:"manual_required",message:"请重试。"})});
+  ? {kind:"navigating"} : {kind:"attention",message:"请重试。"})});
  await import("./index");await vi.advanceTimersByTimeAsync(0);
  const retry=document.querySelector<HTMLButtonElement>('[data-action="RETRY_AUTOMATIC"]')!;
  retry.focus();userEvent(retry,"click");await vi.advanceTimersByTimeAsync(0);
- expect(retry.hidden).toBe(true);
- expect(document.activeElement).toBe(document.querySelector('[data-action="ENTER_MANUAL"]'));
+ expect(retry.isConnected).toBe(false);
+ expect(document.activeElement).toBe(document.querySelector("#cqu-quicklogin-status"));
 });

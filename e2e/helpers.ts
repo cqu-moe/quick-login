@@ -182,6 +182,8 @@ export async function beginConnection(page: Page, context: BrowserContext, click
 export async function completeLogin(page: Page, key: string) {
   const identity = await account(key);
   await page.getByLabel("邮箱", { exact: true }).fill(identity.email);
+  const next = page.getByRole("button", { name: "继续", exact: true });
+  if (await next.isVisible()) await next.click();
   await page.locator("#password").fill(identity.password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
 }

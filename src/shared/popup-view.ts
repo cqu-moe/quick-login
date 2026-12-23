@@ -1,9 +1,9 @@
 import { derivePresentation, type DeviceSnapshot, type LocalPresentation, type ReasonCode, type ActionTarget } from "./protocol-v3.generated";
 
-export type PopupAction = "login" | "open_settings" | "resume" | "switch_managed" | "retry" | "retry_local" | "update" | "fix_permissions" | "manual_login";
+export type PopupAction = "login" | "open_settings" | "retry" | "retry_local" | "update" | "fix_permissions";
 export const ACTION_LABELS: Record<PopupAction, string> = {
-  login:"连接 Auth",open_settings:"管理快捷登录",resume:"恢复快捷登录",switch_managed:"切换到快捷登录",
-  retry:"重新检查",retry_local:"重试同步",update:"更新插件",fix_permissions:"检查浏览器权限",manual_login:"前往学校手动登录",
+  login:"连接 Auth",open_settings:"管理快捷登录",
+  retry:"重新检查",retry_local:"重试同步",update:"更新插件",fix_permissions:"检查浏览器权限",
 };
 export interface PopupInput {
   deviceId?:string|null;
@@ -13,6 +13,7 @@ export interface PopupInput {
   lastConfirmedAt: number | null;
   nextAttemptAt: number | null;
   recoveryFailed?: boolean;
+  awaitingSchoolPage?: boolean;
   connecting?: boolean;
   pendingEnabled?: boolean;
 }
@@ -36,18 +37,19 @@ export function derivePopupView(input: PopupInput): PopupView {
   if (authorized && input.local.enabledIntent !== false && input.lastError === "CONTRACT_INVALID") {
     state={...state,statusCode:"unknown",title:"暂时无法读取服务状态",detail:"服务返回了无法识别的状态，请重新检查；若持续出现，请更新插件。",reasonCode:"CONTRACT_INVALID",actionCode:"reconcile"};
   }
+  if (state.statusCode === "ready" && input.awaitingSchoolPage) {
+    state = { ...state, statusCode:"refreshing", title:"等待学校页面继续登录",
+      detail:"登录信息已同步，请返回学校页面继续。", actionCode:"none" };
+  }
   if (rejected && state.statusCode === "unknown" && state.reasonCode === null) {
     state = input.recoveryFailed
-      ? { ...state,title:"快捷登录未成功",detail:"请在学校页面手动登录，或重试快捷登录。",actionCode:"retry_session" }
+      ? { ...state,title:"快捷登录未成功",detail:"学校仍要求登录，请重试快捷登录。",actionCode:"retry_session" }
       : { ...state,statusCode:"refreshing",title:"正在恢复学校登录",detail:"学校登录已失效，正在获取新的登录状态。",actionCode:"none" };
-  }
-  if (state.statusCode === "foreign" && input.local.receipt?.result === "foreign") {
-    state = { ...state, detail: "学校登录状态在同步后发生了变化；如仍能正常访问学校网站，无需重复切换。" };
   }
   const actions:Partial<Record<typeof state.actionCode,PopupAction>>={
     connect_auth:"login",update_extension:"update",open_auth:"open_settings",manage_devices:"open_settings",
-    resume_automatic:"resume",switch_to_quicklogin:"switch_managed",reconcile:"retry",bind_school:"open_settings",
-    update_password:"open_settings",complete_verification:"manual_login",retry_session:"retry",
+    reconcile:"retry",bind_school:"open_settings",
+    update_password:"open_settings",complete_verification:"open_settings",retry_session:"retry",
     fix_permissions:"fix_permissions",retry_local:"retry_local",confirm_receipt:"retry_local",
   };
   const action=state.statusCode === "reconnect_required" && (input.deviceId ?? input.snapshot?.identity.deviceId)
@@ -68,8 +70,10 @@ export function derivePopupView(input: PopupInput): PopupView {
   } else if (state.statusCode === "retry_wait" && input.snapshot?.cloud.retryAt) {
     description=`预计 ${new Date(input.snapshot.cloud.retryAt).toLocaleTimeString("zh-CN")} 后重试`;
   }
+  if (state.statusCode === "ready") description = "已同步云端登录信息。手动登录前，请先关闭下方开关。";
+  if (state.statusCode === "interaction_required") description = "请前往 Auth 处理学校验证。若要手动登录，请先关闭下方开关。";
   const busy=["authorizing","checking","preparing","refreshing","syncing","pending_ack","binding_updating"].includes(state.statusCode);
-  const neutral=["disabled","device_off","master_off","manual","foreign"].includes(state.statusCode);
+  const neutral=["disabled","device_off","master_off"].includes(state.statusCode);
   const specificLabels:Partial<Record<typeof state.actionCode,string>>={bind_school:"绑定学校账号",update_password:"更新学校密码",manage_devices:"管理设备名额",open_auth:"打开账号设置",retry_session:"重试快捷登录"};
   const actionLabel=state.statusCode === "reconnect_required" ? "重新连接此设备" : specificLabels[state.actionCode] ?? (recoveryAction ? ACTION_LABELS[recoveryAction] : undefined);
   return {heading:state.title,description,tone:state.statusCode === "ready" ? "ready" : busy ? "busy" : neutral ? "neutral" : "attention",

@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installChromeFake } from "../test/chrome-fake";
 import { initialLocalState, readLocalState, updateLocalState } from "./storage";
-import { applyEnvelope, clearOwnedCookies, inspectLocalTgc, recoverInterruptedWrite, snapshotLocalTgc } from "./cookie-store";
-import { snapshot } from "../test/protocol-fixtures";
+import { applyEnvelope, clearOwnedCookies, recoverInterruptedWrite, verifyManagedCookies } from "./cookie-store";
 import { JOURNAL_KEY, SNAPSHOT_KEY, snapshotId } from "./cookie-journal";
 import type { CookieEnvelope } from "../shared/contracts";
 
@@ -37,38 +36,49 @@ beforeEach(async () => {
   });
 });
 
-async function consentToCurrentTgc() {
-  const tgc = await snapshotLocalTgc();
-  await updateLocalState(state => ({ ...state, authorization: "authorized", snapshot: snapshot(),
-    managedSwitch: { id: crypto.randomUUID(), deviceId: "device-a", authGeneration: state.authGeneration,
-      localGeneration: state.localGeneration, generation: 4, bindingEpoch: 3, credentialRevision: 2,
-      expiresAt: Date.now() + 60_000, tgc } }));
-}
-
 describe("managed SSO cookies", () => {
-  it("keeps obsolete owned-cookie evidence when replacement cannot remove it safely",async()=>{
-    const old={...envelope,cookies:envelope.cookies.map(cookie=>cookie.name==="SOURCEID_TGC"
-      ? {...cookie,domain:".sso.cqu.edu.cn" as const}:cookie)};
-    await applyEnvelope(old,{localGeneration:1,allowForeignOnce:false});
-    await expect(applyEnvelope(envelope,{localGeneration:1,allowForeignOnce:false})).resolves.toBe("foreign_session");
-    const local=await readLocalState();
-    expect(local.managed.filter((entry:{name:string})=>entry.name==="SOURCEID_TGC")).toHaveLength(2);
-    fake.cookieStore.delete("0\0sso.cqu.edu.cn\0/\0SOURCEID_TGC");
-    await clearOwnedCookies();
-    expect(fake.getCookie("SOURCEID_TGC")).toBeNull();
+  it("removes shadowing domain and path copies without touching unrelated cookies", async () => {
+    for (const [name, path, domain] of [
+      ["SOURCEID_TGC", "/", ".sso.cqu.edu.cn"], ["SOURCEID_TGC", "/login", undefined],
+      ["SESSION", "/", undefined], ["unrelated", "/", undefined],
+    ]) {
+      await chrome.cookies.set({ url: "https://sso.cqu.edu.cn/login", name, path, domain, value: "previous" });
+    }
+    await applyEnvelope(envelope, { localGeneration: 1 });
+    expect(fake.cookieStore.size).toBe(3);
+    expect(fake.getCookie("unrelated")?.value).toBe("previous");
+    expect(await verifyManagedCookies((await readLocalState()).managed)).toBe(true);
   });
-  it("retains rollback ownership until an ambiguous foreign cookie is gone",async()=>{
+  it("checks the exact write when Chrome returns a shadowing cookie instead", async () => {
+    const set = chrome.cookies.set.bind(chrome.cookies);
+    const shadow = await set({ url: "https://sso.cqu.edu.cn/", domain: ".sso.cqu.edu.cn",
+      name: "SOURCEID_TGC", value: "shadow", path: "/", secure: true });
+    vi.spyOn(chrome.cookies, "set").mockImplementation(async details => {
+      const written = await set(details);
+      return details.name === "SOURCEID_TGC" && !details.domain ? shadow : written;
+    });
+    await expect(applyEnvelope(envelope, { localGeneration: 1 })).resolves.toBe("applied");
+    expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-test-session");
+  });
+  it("rolls back the exact interrupted write without waiting for a domain cookie to disappear",async()=>{
     await chrome.cookies.set({url:"https://sso.cqu.edu.cn/",domain:".sso.cqu.edu.cn",name:"SOURCEID_TGC",
       value:"foreign-domain-cookie",path:"/",storeId:"0",secure:true});
-    await consentToCurrentTgc();
     const original=chrome.cookies.set.bind(chrome.cookies);
-    vi.spyOn(chrome.cookies,"set").mockImplementation(async(details)=>{
+    vi.spyOn(chrome.cookies,"set").mockImplementationOnce(async details => {
       await original(details); throw new Error("write response interrupted");
     });
-    await expect(applyEnvelope(envelope,{localGeneration:1,allowForeignOnce:true})).rejects.toBeDefined();
-    expect((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]).toMatchObject({phase:"writing"});
-    expect([...fake.cookieStore.values()].find(cookie=>cookie.domain===".sso.cqu.edu.cn")?.value).toBe("foreign-domain-cookie");
-    fake.cookieStore.delete("0\0.sso.cqu.edu.cn\0/\0SOURCEID_TGC");
+    await expect(applyEnvelope(envelope,{localGeneration:1})).rejects.toMatchObject({ code: "COOKIE_WRITE_TRANSIENT" });
+    expect([...fake.cookieStore.values()].map(cookie => cookie.value)).toEqual(["foreign-domain-cookie"]);
+    expect((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]).toBeUndefined();
+  });
+  it("keeps the journal if the browser cannot remove the interrupted write", async () => {
+    const set = chrome.cookies.set.bind(chrome.cookies);
+    vi.spyOn(chrome.cookies, "set").mockImplementationOnce(async details => {
+      await set(details);
+      throw new Error("write response interrupted");
+    }).mockImplementationOnce(async () => null);
+    await expect(applyEnvelope(envelope, { localGeneration: 1 })).rejects.toMatchObject({ code: "COOKIE_WRITE_TRANSIENT" });
+    expect((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]).toMatchObject({ phase: "writing" });
     await recoverInterruptedWrite();
     expect(fake.getCookie("SOURCEID_TGC")).toBeNull();
     expect((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]).toBeUndefined();
@@ -78,7 +88,6 @@ describe("managed SSO cookies", () => {
       url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", value: "previous-test-value",
       path: "/", storeId: "0", secure: true, httpOnly: true, sameSite: "lax",
     });
-    await consentToCurrentTgc();
     const original = chrome.cookies.set.bind(chrome.cookies);
     let interrupted = false;
     vi.spyOn(chrome.cookies, "set").mockImplementation(async (details) => {
@@ -86,7 +95,7 @@ describe("managed SSO cookies", () => {
       if (!interrupted) { interrupted = true; throw new Error("response interrupted after browser write"); }
       return value;
     });
-    await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: true }))
+    await expect(applyEnvelope(envelope, { localGeneration: 1 }))
       .rejects.toMatchObject({ message: "COOKIE_WRITE_TRANSIENT", code: "COOKIE_WRITE_TRANSIENT", retryAfterMs: null });
     expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("previous-test-value");
   });
@@ -94,12 +103,12 @@ describe("managed SSO cookies", () => {
   it("preserves the permission error shape through the public apply seam", async () => {
     vi.spyOn(chrome.cookies, "set").mockImplementation(async () => null);
 
-    await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: false }))
+    await expect(applyEnvelope(envelope, { localGeneration: 1 }))
       .rejects.toMatchObject({ message: "COOKIE_PERMISSION_DENIED", code: "COOKIE_PERMISSION_DENIED", retryAfterMs: null });
   });
 
   it("discards an interrupted write after disable instead of restoring its snapshot", async () => {
-    await applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: false });
+    await applyEnvelope(envelope, { localGeneration: 1 });
     const managed = (await readLocalState()).managed.find((cookie) => cookie.name === "SOURCEID_TGC");
     expect(managed).toBeDefined();
     const current = fake.getCookie("SOURCEID_TGC")!;
@@ -133,24 +142,20 @@ describe("managed SSO cookies", () => {
     expect(await readLocalState()).toMatchObject({ localWriteState: "idle" });
   });
 
-  it("never deletes an ambiguous foreign domain cookie during owned cleanup", async () => {
-    await chrome.cookies.set({
-      url: "https://sso.cqu.edu.cn/", domain: ".sso.cqu.edu.cn", name: "SOURCEID_TGC",
-      value: "foreign-domain-cookie", path: "/", storeId: "0", secure: true,
-    });
-    await consentToCurrentTgc();
-    await applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: true });
+  it("leaves a different domain cookie that appeared before disable alone", async () => {
+    await applyEnvelope(envelope, { localGeneration: 1 });
+    await chrome.cookies.set({ url:"https://sso.cqu.edu.cn/", domain:".sso.cqu.edu.cn", name:"SOURCEID_TGC",
+      value:"foreign-domain-cookie", path:"/", storeId:"0", secure:true });
     await clearOwnedCookies();
     const cookies = await chrome.cookies.getAll({ name: "SOURCEID_TGC", storeId: "0" });
-    expect(cookies.find((cookie) => cookie.domain === ".sso.cqu.edu.cn")?.value)
-      .toBe("foreign-domain-cookie");
+    expect(cookies.map(cookie => cookie.value)).toEqual(["foreign-domain-cookie"]);
   });
   it("applies host-only and domain cookies and only clears owned values", async () => {
-    await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: false }))
+    await expect(applyEnvelope(envelope, { localGeneration: 1 }))
       .resolves.toBe("applied");
     expect(fake.getCookie("SOURCEID_TGC")?.hostOnly).toBe(true);
     expect(fake.getCookie("SESSION", "/login")?.domain).toBe(".sso.cqu.edu.cn");
-    expect(await inspectLocalTgc()).toBe("managed");
+    expect(await verifyManagedCookies((await readLocalState()).managed)).toBe(true);
 
     await chrome.cookies.set({
       url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", value: "foreign",
@@ -166,7 +171,6 @@ describe("managed SSO cookies", () => {
       url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", value: "previous-test-value",
       path: "/", storeId: "0", secure: true, httpOnly: true, sameSite: "lax",
     });
-    await consentToCurrentTgc();
     const original = chrome.cookies.set.bind(chrome.cookies);
     let calls = 0;
     vi.spyOn(chrome.cookies, "set").mockImplementation(async (details) => {
@@ -174,19 +178,19 @@ describe("managed SSO cookies", () => {
       if (calls === 2) throw new Error("temporary");
       return original(details);
     });
-    await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: true }))
+    await expect(applyEnvelope(envelope, { localGeneration: 1 }))
       .rejects.toMatchObject({ code: "COOKIE_WRITE_TRANSIENT" });
     expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("previous-test-value");
   });
 
-  it("protects an unowned TGC unless the user grants one-time replacement", async () => {
+  it("overwrites an unowned TGC without additional consent", async () => {
     await chrome.cookies.set({
       url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", value: "foreign",
       path: "/", storeId: "0", secure: true,
     });
-    await expect(applyEnvelope(envelope, { localGeneration: 1, allowForeignOnce: false }))
-      .resolves.toBe("foreign_session");
-    expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("foreign");
+    await expect(applyEnvelope(envelope, { localGeneration: 1 }))
+      .resolves.toBe("applied");
+    expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-test-session");
   });
 
   it("finds a host-only cookie without relying on Chrome's domain query filter", async () => {
@@ -198,7 +202,6 @@ describe("managed SSO cookies", () => {
 
     await expect(applyEnvelope(envelope, {
       localGeneration: 1,
-      allowForeignOnce: false,
     })).resolves.toBe("applied");
     expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-test-session");
   });
@@ -215,7 +218,6 @@ describe("managed SSO cookies", () => {
 
     await expect(applyEnvelope(envelope, {
       localGeneration: 1,
-      allowForeignOnce: false,
     })).resolves.toBe("applied");
     expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-test-session");
   });
@@ -228,10 +230,9 @@ describe("managed SSO cookies", () => {
 
     await expect(applyEnvelope(envelope, {
       localGeneration: 1,
-      allowForeignOnce: false,
     })).resolves.toBe("applied");
     expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-test-session");
-    expect(await inspectLocalTgc()).toBe("managed");
+    expect(await verifyManagedCookies((await readLocalState()).managed)).toBe(true);
   });
 
   it("accepts Chrome-normalized attributes after verifying the returned cookie", async () => {
@@ -253,7 +254,6 @@ describe("managed SSO cookies", () => {
 
     await expect(applyEnvelope(normalized, {
       localGeneration: 1,
-      allowForeignOnce: false,
     })).resolves.toBe("applied");
   });
 });

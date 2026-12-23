@@ -10,7 +10,6 @@ export async function grantSchoolDevicePolicy(authRoot, runtime, userId, sensiti
   const password = 'Synthetic-school-policy-admin-123!';
   sensitive.add(password);
   const account = await prepareAccount(runtime, { email: `policy-${randomUUID()}@example.test`, password });
-  await runtime.db.prepare("UPDATE user SET role='superAdmin' WHERE id=?").bind(account.userId).run();
   const jar = new Map();
   async function request(path, body, method = 'POST') {
     const response = await fetch(`${runtime.origin}/api/v1${path}`, { method, headers: {
@@ -28,7 +27,8 @@ export async function grantSchoolDevicePolicy(authRoot, runtime, userId, sensiti
   const { createOTP } = await import(pathToFileURL(requireAuth.resolve('@better-auth/utils/otp')).href);
   const { base32 } = await import(pathToFileURL(requireAuth.resolve('@better-auth/utils/base32')).href);
   const raw = new TextDecoder().decode(base32.decode(new URL(enrolled.totpURI).searchParams.get('secret')));
-  await request('/auth/two-factor/verify-totp', { code: await createOTP(raw).totp() });
+  await request('/auth/two-factor/verify-totp', { enrollmentId: enrolled.enrollmentId, code: await createOTP(raw).totp() });
+  await runtime.db.prepare("UPDATE user SET role='superAdmin' WHERE id=?").bind(account.userId).run();
   const challenge = await request('/auth/security/challenge', { password, purpose: 'admin' });
   await request('/auth/security/complete', { challenge: challenge.challenge, method: 'totp', code: await createOTP(raw).totp() });
   const preview = await request(`/admin/users/${userId}/quicklogin-quota/preview`, { deviceLimit: 2 });

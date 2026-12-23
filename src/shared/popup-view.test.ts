@@ -11,9 +11,9 @@ describe("current protocol popup projection",() => {
     value.local.schoolAccess=schoolAccess;
     expect(derivePopupView(value)).toMatchObject({heading:"暂时无法读取服务状态",tone:"attention",actions:["retry"]});
   });
-  it("offers local manual login for a device-only school challenge",()=>{
+  it("opens settings for a device-only school challenge",()=>{
     const value=input();value.snapshot!.cloud={...value.snapshot!.cloud,state:"blocked",usableUntil:null,reasonCode:"INTERACTION_REQUIRED"};
-    expect(derivePopupView(value).actions).toEqual(["manual_login"]);
+    expect(derivePopupView(value).actions).toEqual(["open_settings"]);
   });
   it("reconnects the existing device through Auth instead of creating another grant blindly",()=>{
     const value=input();value.local.authorization="reconnect_required";

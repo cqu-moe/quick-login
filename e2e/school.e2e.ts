@@ -63,6 +63,7 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   await until(() => relay(), value => value.heldResponses > 0);
   const written = await localState(popup);
   expect(written.pendingAck).toBe(true);
+  expect(written.localWriteState).toBe('ready');
   expect(sameTuple(written.receipt, initial.receipt)).toBe(false);
   expect(written.receipt?.result).toBe('applied');
   expect(written.loginRecovery!.appliedExportId).toBe(written.receipt!.exportId);
@@ -71,23 +72,21 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   await page.getByRole('status').getByText('正在确认结果', { exact: false }).waitFor({ timeout: 10_000 });
   expect(loads).toBe(1);
   const beforeNavigationCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
-  await relay({ hold: false });
+  const overview = await settings.evaluate(async () => (await (await fetch('/api/v1/cqu/quicklogin/overview')).json()).data);
+  expect(overview.devices[0].reportedLocal.receipt.exportId === written.receipt!.exportId).toBe(true);
+  expect(overview.devices[0].reportedLocal.acknowledgedAt > 0).toBe(true);
+  // Release the receipt and hold the next reconcile atomically. Otherwise a
+  // popup poll can restore the cloud cookies while the test captures screenshots.
+  await relay({ path: 'reconcile', hold: true });
   await page.getByRole('heading', { name: '已进入学校合成业务', exact: true }).waitFor({ timeout: 120_000 });
-  const current = await until(() => localState(popup), state => !!state.receipt && !state.pendingAck && state.receipt.exportId !== initial.receipt!.exportId);
+  const schoolCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
+  const current = await until(() => localState(popup), state => !state.pendingAck);
   const server = await receiptProjection(identity.userId);
   expect(server.devices.length).toBe(1);
   expect(server.devices[0]?.deviceId).toBe(current.deviceId);
-  expect(current.localWriteState).toBe('ready');
-  const overview = await settings.evaluate(async () => (await (await fetch('/api/v1/cqu/quicklogin/overview')).json()).data);
-  expect(overview.devices[0].reportedLocal.receipt.exportId === current.receipt!.exportId).toBe(true);
-  expect(overview.devices[0].reportedLocal.acknowledgedAt > 0).toBe(true);
-  await popup.getByRole('heading', { name: '已就绪', exact: true }).waitFor();
   expect(loads).toBe(2);
   await captureArtifacts('school-business-and-ack', [page, popup]);
-  // The school response rotates auxiliary cookies. Their ownership digests must
-  // remain unchanged: normal reconciliation preserves the acknowledged session
-  // without claiming deletion/overwrite authority over the renewed cookies.
-  const schoolCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
+  // The next enabled sync must repair every rotated value, including auxiliary cookies.
   await protectedValues(schoolCookies.map(cookie => cookie.value).filter(Boolean));
   for (const name of ['path_cookie', 'domain_cookie']) {
     const before = beforeNavigationCookies.find(cookie => cookie.name === name)!;
@@ -106,9 +105,11 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   expect(isDeepStrictEqual(schoolCookies.find(cookie => cookie.name === 'SOURCEID_TGC'),
     beforeNavigationCookies.find(cookie => cookie.name === 'SOURCEID_TGC'))).toBe(true);
   const operationsBefore = await networkEvents();
-  const lastCheck = (await localState(popup)).lastConfirmedAt ?? 0;
-  await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));
-  await until(() => localState(popup), state => (state.lastConfirmedAt ?? 0) > lastCheck);
+  await relay({ hold: false });
+  await until(async () => {
+    await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));
+    return localState(popup);
+  }, state => !!state.receipt && state.receipt.exportId !== written.receipt!.exportId && !state.pendingAck);
   // CHECK_STATE acknowledges immediately. The next real reconciliation can
   // start only after the previous sync finishes; hold its response so final
   // readbacks cannot race a continuation. Release the gate before testing disable.
@@ -120,17 +121,18 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   const operationsAfter = await networkEvents();
   for (const operation of ['/exports', '/receipts']) {
     expect(operationsAfter.filter(event => event.path.endsWith(operation)).length)
-      .toBe(operationsBefore.filter(event => event.path.endsWith(operation)).length);
+      .toBe(operationsBefore.filter(event => event.path.endsWith(operation)).length + 1);
   }
   const checked = await localState(popup);
   expect(checked.localWriteState).toBe('ready');
   expect(checked.receipt?.result).toBe('applied');
   expect((checked.receipt?.verifiedAt ?? 0) > 0).toBe(true);
-  expect(checked.receipt?.exportId).toBe(current.receipt!.exportId);
+  expect(checked.receipt?.exportId).not.toBe(written.receipt!.exportId);
+  expect(checked.receipt?.sessionVersion).toBe(written.receipt!.sessionVersion);
   expect(checked.pendingAck).toBe(false);
   expect(isDeepStrictEqual(checked.managed, current.managed)).toBe(true);
   const checkedCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
-  expect(checkedCookies.length === schoolCookies.length && schoolCookies.every(cookie =>
+  expect(checkedCookies.length === beforeNavigationCookies.length && beforeNavigationCookies.every(cookie =>
     checkedCookies.some(checkedCookie => isDeepStrictEqual(cookie, checkedCookie)))).toBe(true);
   await popup.getByRole('heading', { name: '已就绪', exact: true }).waitFor();
   expect(loads).toBe(2);
@@ -138,9 +140,6 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   await relay({ hold: false });
   await popupEnabled(popup, false);
   const remainingCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
-  for (const name of ['path_cookie', 'domain_cookie', 'SESSION']) {
-    expect(isDeepStrictEqual(remainingCookies.find(cookie => cookie.name === name),
-      schoolCookies.find(cookie => cookie.name === name))).toBe(true);
-  }
+  expect(remainingCookies.some(cookie => ['path_cookie', 'domain_cookie', 'SESSION'].includes(cookie.name))).toBe(false);
   expect(remainingCookies.some(cookie => cookie.name === 'SOURCEID_TGC')).toBe(false);
 });

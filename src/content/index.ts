@@ -1,13 +1,12 @@
 import { detectLoginForm } from "./login-page";
 import { renderStatusBanner } from "./status-banner";
 import { sendUiMessage } from "../shared/ui-message";
-import { MANUAL_MODE, type ContentAction, type ContentMessage, type LoginRecoveryResult } from "../shared/messages";
+import { type ContentAction, type ContentMessage, type LoginRecoveryResult } from "../shared/messages";
 
 const CHECK_INTERVAL = 5_000;
 const STATE_REFRESH_DEBOUNCE_MS = 150;
 const STATE_REFRESH_MIN_INTERVAL_MS = 1_000;
 let pending = false;
-let userEditing = false;
 let navigating = false;
 let recovering = false;
 let stopped = false;
@@ -30,8 +29,8 @@ function setPending(value: boolean): void {
 function present(result: LoginRecoveryResult): void {
   recovering = result.kind === "recovering";
   navigating = result.kind === "navigating";
-  stopped = result.kind === "manual_required";
-  if (navigating || result.kind === "idle" || userEditing) clearStateRefresh();
+  stopped = result.kind === "attention";
+  if (navigating || result.kind === "idle") clearStateRefresh();
   renderStatusBanner(document, result, act);
 }
 async function send(message: ContentMessage): Promise<void> {
@@ -48,7 +47,7 @@ async function send(message: ContentMessage): Promise<void> {
     if (current === generation && active) present(result);
   } catch {
     if (current === generation && active && !controller.signal.aborted) {
-      present({ kind: "manual_required", message: "暂时无法连接插件，可手动登录或重试。" });
+      present({ kind: "attention", message: "暂时无法连接插件，请重试。" });
     }
   } finally {
     lifecycle.removeEventListener("abort", abort);
@@ -61,11 +60,9 @@ async function send(message: ContentMessage): Promise<void> {
 
 function act(type: ContentAction): void {
   if (!active || pending) return;
-  userEditing = type === "ENTER_MANUAL";
-  stopped = type === "RETRY_AUTOMATIC" ? false : userEditing || stopped;
+  stopped = false;
   navigating = false;
   clearStateRefresh();
-  if (type === "ENTER_MANUAL") present(MANUAL_MODE);
   void send({ type });
 }
 function clearStateRefresh(): void {
@@ -73,9 +70,8 @@ function clearStateRefresh(): void {
   stateDebounce = 0;
 }
 function scheduleStateRefresh(): void {
-  if (!active || userEditing || navigating || document.hidden) return;
-  // A stopped automatic recovery can observe a successful popup retry; direct editing cannot.
-  if (!recovering && !(stopped && !userEditing)) return;
+  if (!active || navigating || document.hidden) return;
+  if (!recovering && !stopped) return;
   if (stateDebounce) return;
   const wait = Math.max(
     STATE_REFRESH_DEBOUNCE_MS,
@@ -83,8 +79,8 @@ function scheduleStateRefresh(): void {
   );
   stateDebounce = window.setTimeout(() => {
     stateDebounce = 0;
-    if (!active || userEditing || navigating || document.hidden ||
-        (!recovering && !(stopped && !userEditing))) return;
+    if (!active || navigating || document.hidden ||
+        (!recovering && !stopped)) return;
     if (pending) {
       scheduleStateRefresh();
       return;
@@ -94,7 +90,7 @@ function scheduleStateRefresh(): void {
   }, wait);
 }
 function check(): void {
-  if (!active || pending || userEditing || navigating || stopped || document.hidden ||
+  if (!active || pending || navigating || stopped || document.hidden ||
       Date.now() - lastCheck < CHECK_INTERVAL) return;
   if (recovering) {
     lastCheck = Date.now();
@@ -105,20 +101,8 @@ function check(): void {
   lastCheck = Date.now();
   void send({ type: "LOGIN_FORM_VISIBLE" });
 }
-function noticeManualEdit(event: Event): void {
-  if (!event.isTrusted || userEditing || !(event.target instanceof HTMLInputElement) ||
-      !["text", "email", "password"].includes(event.target.type)) return;
-  userEditing = true;
-  stopped = true;
-  navigating = false;
-  recovering = false;
-  clearStateRefresh();
-  present(MANUAL_MODE);
-  // Explicit typing supersedes an automatic check, including any late response.
-  void send({ type: "ENTER_MANUAL" });
-}
 const observer = new MutationObserver(records => {
-  if (pending || userEditing || navigating || stopped || document.hidden) return;
+  if (pending || navigating || stopped || document.hidden) return;
   const banner = document.getElementById("cqu-quicklogin-status");
   if (banner && records.every(record => banner.contains(record.target))) return;
   // A fixed trailing timer cannot be starved by a continuously changing host page.
@@ -145,7 +129,6 @@ function start(): void {
   recovering = false;
   clearStateRefresh();
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  document.addEventListener("input", noticeManualEdit);
   document.addEventListener("visibilitychange", onVisibility);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
   waitingCheck = window.setInterval(check, CHECK_INTERVAL);
@@ -161,7 +144,6 @@ function stop(event: PageTransitionEvent): void {
   clearStateRefresh();
   debounce = 0;
   observer.disconnect();
-  document.removeEventListener("input", noticeManualEdit);
   document.removeEventListener("visibilitychange", onVisibility);
   chrome.runtime.onMessage.removeListener(onRuntimeMessage);
   if (!event.persisted) {

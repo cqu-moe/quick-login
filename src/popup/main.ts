@@ -5,9 +5,9 @@ import type { BackgroundMessage, ExtensionUpdateStatus } from "../shared/message
 
 const app = document.querySelector<HTMLElement>("#app")!;
 const messages: Record<PopupAction, Exclude<BackgroundMessage["type"], "SET_ENABLED">> = {
-  login: "LOGIN", open_settings: "OPEN_SETTINGS", resume: "RESUME",
-  switch_managed: "SWITCH_TO_MANAGED", retry: "SYNC", retry_local: "RETRY_LOCAL",
-  update: "CHECK_EXTENSION_UPDATE", fix_permissions: "OPEN_EXTENSION_SETTINGS", manual_login: "OPEN_SCHOOL_MANUAL",
+  login: "LOGIN", open_settings: "OPEN_SETTINGS",
+  retry: "SYNC", retry_local: "RETRY_LOCAL",
+  update: "CHECK_EXTENSION_UPDATE", fix_permissions: "OPEN_EXTENSION_SETTINGS",
 };
 const updateNotices: Record<ExtensionUpdateStatus, string> = {
   update_available: "新版已下载，当前操作完成后会自动更新。",
@@ -157,7 +157,7 @@ button.addEventListener("click", () => {
   if (!action) return;
   const heading = action === "login" ? "正在连接 Auth" : action === "open_settings" ? "正在打开 Auth" :
     action === "update" ? "正在检查更新" : action === "fix_permissions" ? "正在打开扩展设置" :
-    action === "manual_login" ? "正在打开学校登录" : "正在准备学校登录";
+    "正在准备学校登录";
   void runAction({ type: messages[action] }, heading);
 });
 checkbox.addEventListener("click", event => {

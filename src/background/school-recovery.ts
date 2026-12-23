@@ -2,7 +2,7 @@ import { SCHOOL_SSO_ORIGIN } from "../shared/school-login";
 import type { LocalState } from "../shared/contracts";
 import { sameTuple, tupleForSnapshot } from "../shared/protocol-v3.generated";
 import { readLocalState, updateLocalState } from "./storage";
-import { verifyRecoveryCookies } from "./cookie-store";
+import { verifyManagedCookies } from "./cookie-store";
 
 export interface SchoolPage { tabId: number; documentId: string | null }
 
@@ -44,20 +44,21 @@ export function notifySchoolPages(before: LocalState | undefined, after: LocalSt
 
 export async function observeSchoolLogin(page: SchoolPage): Promise<void> {
   await updateLocalState(state => {
-    if (!state.deviceId || !state.enabledIntent || state.manualOverride || state.authorization !== "authorized") return state;
+    if (!state.deviceId || !state.enabledIntent || state.authorization !== "authorized") return state;
     const round = state.loginRecovery;
     const previous = round?.pages.find(item => item.tabId === page.tabId);
     if (previous?.documentId === page.documentId) return state;
-    if (previous?.navigated) {
-      const retryRestored = round?.stage === "restoring";
+    const pages = [...(round?.pages ?? []).filter(item => item.tabId !== page.tabId),
+      { ...page, navigated: false }].slice(-32);
+    // A new login form after a restore rejects that version even if the
+    // first tab was hidden or the browser has already lost its receipt.
+    const restored = round?.stage === "restoring" && !!round.appliedExportId;
+    if (round && (previous?.navigated || restored)) {
       return { ...state, schoolAccess: "login_form_seen",
-        recovery: retryRestored ? null : state.recovery,
-        loginRecovery: { ...round!, stage: "refreshing", failed: !retryRestored, appliedExportId: null,
-          acknowledgedExportId: null,
-          pages:round!.pages.map(item=>item === previous ? {...page,navigated:false}
-            : retryRestored ? {...item,navigated:false} : item) } };
+        recovery: restored ? null : state.recovery,
+        loginRecovery: { ...round, stage: "refreshing", failed: !restored, appliedExportId: null,
+          acknowledgedExportId: null, pages: restored ? pages.map(item => ({ ...item, navigated: false })) : pages } };
     }
-    const pages = [...(round?.pages ?? []).filter(item => item.tabId !== page.tabId), { ...page, navigated: false }].slice(-32);
     if (round && !round.appliedExportId && !round.failed) {
       return { ...state, schoolAccess: "login_form_seen", loginRecovery: { ...round, pages } };
     }
@@ -71,10 +72,9 @@ function canNavigate(state: LocalState): boolean {
   const round = state.loginRecovery;
   return !!round && !round.failed && !!round.appliedExportId &&
     round.acknowledgedExportId === round.appliedExportId &&
-    state.enabledIntent && !state.manualOverride && state.authorization === "authorized" &&
+    state.enabledIntent && state.authorization === "authorized" &&
     state.schoolAccess !== "login_form_seen" && !state.pendingAck &&
-    ((state.localWriteState === "ready" && state.receipt?.result === "applied") ||
-      (state.localWriteState === "idle" && state.receipt?.result === "foreign")) &&
+    state.localWriteState === "ready" && state.receipt?.result === "applied" &&
     state.receipt?.exportId === round.appliedExportId && state.snapshot !== null &&
     state.snapshot.authorization.policy === "enabled" && state.snapshot.observation === "fresh" &&
     state.snapshot.cloud.state === "ready" &&
@@ -86,9 +86,9 @@ function canNavigate(state: LocalState): boolean {
 export async function navigateRecoveredPage(page: SchoolPage, url: string): Promise<boolean> {
   const before = await readLocalState();
   const target = before.loginRecovery?.pages.find(item => item.tabId === page.tabId && item.documentId === page.documentId);
-  if (!target || before.loginRecovery?.failed || before.manualOverride || !before.enabledIntent) return false;
+  if (!target || before.loginRecovery?.failed || !before.enabledIntent) return false;
   if (target.navigated) return canNavigate(before);
-  if (!canNavigate(before) || !await verifyRecoveryCookies(before.managed)) return false;
+  if (!canNavigate(before) || !await verifyManagedCookies(before.managed)) return false;
   let accepted = false;
   await updateLocalState(state => {
     if (state.authGeneration !== before.authGeneration || state.localGeneration !== before.localGeneration || state.loginRecovery?.id !== before.loginRecovery?.id ||

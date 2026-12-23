@@ -14,11 +14,11 @@ import { applyAvailableUpdate, checkForExtensionUpdate, withUpdateGuard } from "
 function contentFallback(error: unknown): LoginRecoveryResult {
   if (error instanceof Error && error.message === "FORBIDDEN") return { kind: "idle" };
   if (error instanceof Error && error.message === "QUICKLOGIN_UPDATE_REQUIRED") {
-    return { kind: "manual_required", message: "需要更新插件，请更新后重试。",
+    return { kind: "attention", message: "需要更新插件，请更新后重试。",
       action: { type: "CHECK_EXTENSION_UPDATE", label: "检查更新" } };
   }
-  return { kind: "manual_required",
-    message: "暂时无法读取插件状态，可手动登录或重试。",
+  return { kind: "attention",
+    message: "暂时无法读取插件状态，请重试。",
     action: { type: "RETRY_AUTOMATIC", label: "重试快捷登录" } };
 }
 

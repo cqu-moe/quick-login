@@ -93,6 +93,10 @@ export function installChromeFake() {
           expirationDate: details.expirationDate,
           storeId: details.storeId ?? "0",
         };
+        if (cookie.expirationDate !== undefined && cookie.expirationDate <= Date.now() / 1000) {
+          cookieStore.delete(cookieKey(cookie));
+          return null;
+        }
         cookieStore.set(cookieKey(cookie), cookie);
         return cookie;
       },

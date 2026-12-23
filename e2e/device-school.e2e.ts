@@ -6,7 +6,7 @@ import { connectSchool, localState, overview, popupEnabled, protectedValues, rel
 import { nativeAlarmRestart, quiet, revoke } from './device-helpers.ts';
 import { pauseWorkerAt, stopExtensionWorker } from './worker-debugger.ts';
 
-test('QUICKLOGIN-03 real pending Cookie journal survives worker kill and alarm recovery preserves a manually replaced Cookie', { timeout: 300_000 }, async ({ app }) => {
+test('QUICKLOGIN-03 real pending Cookie journal survives worker kill and alarm recovery replaces a local Cookie after rollback', { timeout: 300_000 }, async ({ app }) => {
   let debugger_: Awaited<ReturnType<typeof pauseWorkerAt>> | undefined;
   const { popup, context, settings } = await connectSchool(app, 'journal-alarm', async () => { debugger_ = await pauseWorkerAt('cookie-written', 'SOURCEID_TGC'); }, false);
   try {
@@ -29,6 +29,7 @@ test('QUICKLOGIN-03 real pending Cookie journal survives worker kill and alarm r
     }, interrupted);
     const receiptsBefore = (await networkEvents()).filter(event => event.path.endsWith('/receipts')).length;
     await quiet(popup);
+    await relay({ path: "exports", hold: true });
     const native = await nativeAlarmRestart(context, popup, async () => {
       await stopExtensionWorker(context, popup);
       debugger_!.close(); debugger_ = undefined;
@@ -40,13 +41,14 @@ test('QUICKLOGIN-03 real pending Cookie journal survives worker kill and alarm r
     expect((await overview(settings)).devices[0].reportedLocal?.acknowledgedAt ?? null).toBe(null);
     expect((await networkEvents()).filter(event => event.path.endsWith('/receipts')).length).toBe(receiptsBefore);
     await popup.goto(`${extensionOrigin}/popup.html`);
-    await popup.getByRole('button', { name: '切换到快捷登录', exact: true }).click();
+    await relay({ hold: false });
     await until(() => localState(popup), state => !!state.receipt && !state.pendingAck && state.localWriteState === 'ready');
+    expect(await popup.evaluate(async () => (await chrome.cookies.get({ url: 'https://sso.cqu.edu.cn/', name: 'SOURCEID_TGC' }))?.value === 'manual-during-worker-crash')).toBe(false);
     const page = await openWebPage(context, schoolUrl('journal-alarm-recovery'));
     await page.getByRole('heading', { name: '已进入学校合成业务' }).waitFor();
-    await recordEvent('journal-native-alarm', { ...native, realUncompletedEntry: true, manualCookiePreserved: preserved, noFalseReceipt: true, explicitFreshRecovery: true });
+    await recordEvent('journal-native-alarm', { ...native, realUncompletedEntry: true, preservedDuringRollback: preserved, noFalseReceipt: true, automaticRecovery: true });
     await captureArtifacts('journal-alarm-recovered', [page, popup]);
-  } finally { if (debugger_) { await debugger_.resume().catch(() => {}); debugger_.close(); } }
+  } finally { await relay({ hold: false }); if (debugger_) { await debugger_.resume().catch(() => {}); debugger_.close(); } }
 });
 
 test('QUICKLOGIN-03 website revoke clears only truly managed Cookie values and preserves a manual replacement', { timeout: 240_000 }, async ({ app, browser }) => {
@@ -55,28 +57,16 @@ test('QUICKLOGIN-03 website revoke clears only truly managed Cookie values and p
   try {
     const before = await localState(popup);
     expect(before.managed.length >= 3).toBe(true);
+    await quiet(popup);
     await protectedValues(['manual-before-revoke']);
     await popup.evaluate(() => chrome.cookies.set({ url: 'https://sso.cqu.edu.cn/login', name: 'SESSION', path: '/', secure: true, httpOnly: true, value: 'manual-before-revoke' }));
     const replaced = await popup.evaluate(async () => (await chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn', name: 'SESSION' }))
       .map(cookie => ({ name: cookie.name, domain: cookie.domain, path: cookie.path, storeId: cookie.storeId, manual: cookie.value === 'manual-before-revoke' })));
     await recordEvent('manual-cookie-before-reconcile', { cookies: JSON.stringify(replaced) });
     expect(replaced.some(cookie => cookie.manual)).toBe(true);
-    // An ordinary popup reconciliation can happen before the website request.
-    // Observe that real path so preserving the replacement cannot depend on
-    // winning the race against the next poll.
-    await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));
-    await until(() => localState(popup), state => (state.lastConfirmedAt ?? 0) > (before.lastConfirmedAt ?? 0));
-    const afterReconcile = await popup.evaluate(async () => (await chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn', name: 'SESSION' }))
-      .map(cookie => ({ name: cookie.name, domain: cookie.domain, path: cookie.path, storeId: cookie.storeId, manual: cookie.value === 'manual-before-revoke' })));
-    await recordEvent('manual-cookie-after-reconcile', { cookies: JSON.stringify(afterReconcile) });
-    expect(afterReconcile.some(cookie => cookie.manual)).toBe(true);
-    // Session continuity must not grant deletion ownership of the replacement.
-    const reconciled = await localState(popup);
-    expect(reconciled.receipt?.result).toBe('applied');
-    expect(reconciled.receipt?.exportId).toBe(before.receipt!.exportId);
-    expect(reconciled.receipt?.verifiedAt).not.toBe(null);
-    expect(reconciled.managed).toEqual(before.managed);
+    // The next sync must observe the revocation before it can overwrite local cookies.
     await revoke(settings, before.deviceId!);
+    await popup.goto(`${extensionOrigin}/popup.html`);
     await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));
     await until(() => popup.evaluate(async () => {
       const stored = await chrome.storage.local.get(['quicklogin.state.v2', 'quicklogin.tokens']);
@@ -149,7 +139,7 @@ test('QUICKLOGIN-03 disable and actual authorization replacement fence held call
     expect(await popup.evaluate(async () => (await chrome.cookies.get({ url: 'https://sso.cqu.edu.cn/login', name: 'SOURCEID_TGC' }))?.value === 'manual-after-disable')).toBe(true);
 
     await popupEnabled(popup, true);
-    await until(() => localState(popup), state => state.localWriteState === 'foreign_session');
+    await until(() => localState(popup), state => state.localWriteState === 'ready' && !!state.receipt && !state.pendingAck);
     await relay({ path: 'reconcile', hold: true });
     await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));
     await until(() => relay(), value => value.heldResponses > 0);
@@ -162,12 +152,13 @@ test('QUICKLOGIN-03 disable and actual authorization replacement fence held call
     const replaced = await localState(popup);
     expect(replaced.deviceId).toBe(old.deviceId);
     expect(replaced.installationId).toBe(old.installationId);
-    expect(replaced.receipt).toBe(null);
-    expect(await popup.evaluate(async () => (await chrome.cookies.get({ url: 'https://sso.cqu.edu.cn/login', name: 'SOURCEID_TGC' }))?.value === 'manual-after-disable')).toBe(true);
+    await until(() => localState(popup), state => !!state.receipt && !state.pendingAck);
+    expect(await popup.evaluate(async () => (await chrome.cookies.get({ url: 'https://sso.cqu.edu.cn/login', name: 'SOURCEID_TGC' }))?.value === 'manual-after-disable')).toBe(false);
 
     await relay({ path: 'reconcile', hold: true });
     await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));
     await until(() => relay(), value => value.heldResponses > 0);
+    await popup.evaluate(() => chrome.cookies.set({ url: 'https://sso.cqu.edu.cn/login', name: 'SOURCEID_TGC', path: '/', secure: true, httpOnly: true, value: 'manual-after-disable' }));
     await revoke(settings, replaced.deviceId!);
     await relay({ hold: false });
     await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'CHECK_STATE' }));

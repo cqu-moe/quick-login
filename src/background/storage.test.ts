@@ -8,12 +8,23 @@ describe("local state", () => {
   it("serializes concurrent updates without losing fields", async () => {
     await Promise.all([
       updateLocalState((state) => ({ ...state, enabledIntent: true })),
-      updateLocalState((state) => ({ ...state, manualOverride: true })),
+      updateLocalState((state) => ({ ...state, serverGeneration: 3 })),
     ]);
     expect(await readLocalState()).toMatchObject({
       enabledIntent: true,
-      manualOverride: true,
+      serverGeneration: 3,
     });
+  });
+
+  it.each([true, false])("drops the old manual pause without changing the switch (%s)", async enabledIntent => {
+    await chrome.storage.local.set({
+      "quicklogin.state.v2": { ...initialLocalState(), enabledIntent, manualOverride: true,
+        managedSwitch: { id: "stale" }, localWriteState: "foreign_session" },
+    });
+    const state = await readLocalState();
+    expect(state).toMatchObject({ enabledIntent, localWriteState: "idle", receipt: null });
+    expect(state).not.toHaveProperty("manualOverride");
+    expect(state).not.toHaveProperty("managedSwitch");
   });
 
   it("rejects a future schema instead of resetting a registered device", async () => {

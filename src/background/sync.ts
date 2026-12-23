@@ -1,11 +1,10 @@
-import type { LocalState, RecoveryRound } from "../shared/contracts";
+import type { LocalState } from "../shared/contracts";
 import { PREPARING_SYNC_DELAY_MS, SYNC_ALARM } from "../shared/config";
 import { PROTOCOL_VERSION, REASON_CODES, sameTuple, tupleForSnapshot, type DeviceSnapshot, type ExportEnvelope, type Receipt, type ReasonCode } from "../shared/protocol-v3.generated";
 import * as api from "./api-v3";
-import { localCookieState } from "./local-report";
 import { clearDeviceAuthorization } from "./auth";
 import { readLocalState, updateLocalState } from "./storage";
-import { applyEnvelope, clearOwnedCookies, inspectManagedCookies, inspectLocalTgc, hasManagedSwitch, snapshotLocalTgc } from "./cookie-store";
+import { applyEnvelope, clearOwnedCookies, matchesCookie, verifyManagedCookies } from "./cookie-store";
 import { withUpdateGuard } from "./updates";
 import {
   captureQuickloginOperation,
@@ -16,7 +15,7 @@ import {
 
 export type SyncReason = "alarm" | "startup" | "network" | "enable" | "login_form" | "user_retry" | "popup";
 type SyncRunResult = {
-  outcome: "success" | "failure" | "partial" | "canceled" | "needs_input";
+  outcome: "success" | "failure" | "partial" | "canceled";
   noOp?: boolean;
   suppressSyncEvent?: boolean;
 };
@@ -69,13 +68,7 @@ async function adopt(snapshot: DeviceSnapshot, fence: number, centralUserId?: st
     const invalidated = current.serverGeneration !== snapshot.versions.generation ||
       (old !== null && !sameTuple(tupleForSnapshot(old), tuple));
     const validReceipt = tuple !== null && sameTuple(current.receipt, tuple);
-    const managedSwitch = hasManagedSwitch(current) && current.managedSwitch &&
-      current.managedSwitch.generation === snapshot.versions.generation &&
-      current.managedSwitch.bindingEpoch === snapshot.versions.bindingEpoch &&
-      current.managedSwitch.credentialRevision === snapshot.versions.credentialRevision &&
-      snapshot.authorization.state === "authorized" && snapshot.authorization.policy === "enabled"
-      ? { ...current.managedSwitch, localGeneration: current.localGeneration + (invalidated ? 1 : 0) } : null;
-    return { ...current, ...(centralUserId !== undefined ? { centralUserId } : {}), managedSwitch, snapshot, serverGeneration:snapshot.versions.generation,
+    return { ...current, ...(centralUserId !== undefined ? { centralUserId } : {}), snapshot, serverGeneration:snapshot.versions.generation,
       localGeneration: current.localGeneration + (invalidated ? 1 : 0),
       authorization:snapshot.authorization.state, observation:snapshot.observation,
       lastConfirmedAt:Date.now(), networkFailures:0, nextAttemptAt:null, localError:null,
@@ -129,10 +122,6 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
   if (reason === "alarm" && local.nextAttemptAt !== null && Date.now() < local.nextAttemptAt) {
     return { outcome: "success", noOp: true };
   }
-  if (local.managedSwitch && !hasManagedSwitch(local)) {
-    local = await updateLocalState(state => state.managedSwitch?.id === local.managedSwitch?.id
-      ? { ...state, managedSwitch: null, localWriteState: state.localWriteState === "idle" ? "foreign_session" : state.localWriteState } : state);
-  }
   const fence = local.localGeneration;
   let activeApply: { envelope: ExportEnvelope; startedAt: number } | null = null;
   try {
@@ -145,33 +134,19 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       }
       await updateLocalState((state) => ({ ...state,protocolSupport:"supported" }));
     }
-    let currentCookiesVerified = false;
-    let locallyChangedCookies = false;
-    let locallyOwnedTgc = false;
     if (local.receipt) {
-      const cookieState = await inspectManagedCookies();
-      currentCookiesVerified = cookieState === "verified";
-      locallyChangedCookies = cookieState === "changed";
-      const tgcState = currentCookiesVerified ? "managed" : await inspectLocalTgc();
-      const tgcMissing = tgcState === "missing";
-      locallyOwnedTgc = tgcState === "managed";
-      local = await updateLocalState((state) => {
-        if (state.localGeneration !== fence) return state;
-        if (currentCookiesVerified && state.receipt) {
-          // Older versions classified auxiliary rotation as foreign. Recheck
-          // the applied session before restoring its receipt and ACK.
-          const restored = state.receipt.result === "foreign";
-          return { ...state,receipt:{ ...state.receipt,
-            result:restored ? "applied" : state.receipt.result,verifiedAt:Date.now() },
-            ...(restored ? { pendingAck:true,appliedVersion:state.receipt.sessionVersion,localWriteState:"ready" as const } : {}) };
-        }
-        return { ...state,receipt:locallyChangedCookies && locallyOwnedTgc && state.receipt
-              ? { ...state.receipt,result:"foreign",verifiedAt:null } : null,
-            pendingAck:false,appliedVersion:null,localWriteState:"idle",
-            loginRecovery: state.loginRecovery && sameTuple(state.loginRecovery.rejectedTuple, state.receipt)
-              ? { ...state.loginRecovery, rejectedTuple:tgcMissing && state.loginRecovery.stage !== "refreshing" &&
-                !state.loginRecovery.pages.some(page => page.navigated)
-                ? null : state.loginRecovery.rejectedTuple, appliedExportId:null } : state.loginRecovery };
+      const intact = await verifyManagedCookies(local.managed);
+      const ticket = local.managed.find(entry => entry.name === "SOURCEID_TGC");
+      const ticketIntact = intact || (ticket && await matchesCookie(ticket));
+      local = await updateLocalState(state => {
+        if (state.localGeneration !== fence || !state.receipt) return state;
+        if (intact) return { ...state, receipt: { ...state.receipt, verifiedAt: Date.now() } };
+        // Allow one restore of a missing/changed local copy. Once the school
+        // rejects that restore, losing the cookie must not reset the retry.
+        const round = state.loginRecovery;
+        const restore = !ticketIntact && round?.stage === "restoring" && !round.appliedExportId;
+        return { ...state, receipt: null, pendingAck: false, appliedVersion: null, localWriteState: "idle",
+          loginRecovery: restore ? { ...round, rejectedTuple: null } : round };
       });
     }
     const result = await api.reconcile();
@@ -208,34 +183,19 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       await updateLocalState((state) => ({ ...state,receipt:null,pendingAck:false,localWriteState:"idle" }));
       return { outcome: "success", noOp: true };
     }
-    if (local.manualOverride || remote.observation !== "fresh" || remote.freshUntil <= Date.now()) {
+    if (local.authorization !== "authorized" || remote.observation !== "fresh" || remote.freshUntil <= Date.now()) {
       return { outcome: "success", noOp: true };
     }
-    if (!hasManagedSwitch(local)) {
-      const tgc = await inspectLocalTgc();
-      if (tgc === "foreign" || local.localWriteState === "foreign_session") {
-        const generation = local.localGeneration;
-        local = await updateLocalState(state => {
-          if (state.localGeneration !== generation || state.manualOverride || hasManagedSwitch(state)) return state;
-          return { ...state, localWriteState: tgc === "foreign" ? "foreign_session" : "idle",
-            receipt: null, pendingAck: false, appliedVersion: null };
-        });
-        if (local.localGeneration !== generation || local.manualOverride || hasManagedSwitch(local)) {
-          return { outcome: "canceled" };
-        }
-        if (tgc === "foreign") return { outcome: "needs_input" };
-      }
-    }
-    const rejectedHere = local.schoolAccess === "login_form_seen" && !!local.loginRecovery && !local.loginRecovery.failed;
-    const rejectedCurrent = (currentCookiesVerified || (locallyOwnedTgc && local.receipt?.result === "foreign")) &&
-      sameTuple(local.receipt, tupleForSnapshot(remote)) &&
-      (!local.loginRecovery || sameTuple(local.loginRecovery.rejectedTuple, local.receipt));
-    const rejectedMissing = rejectedHere && local.loginRecovery?.stage === "refreshing" &&
-      sameTuple(local.loginRecovery.rejectedTuple, tupleForSnapshot(remote)) && await inspectLocalTgc() === "missing";
-    const userRecovery = !hasManagedSwitch(local) && ((rejectedHere && (rejectedCurrent || rejectedMissing)) ||
-      (reason === "user_retry" && (remote.cloud.state !== "ready" || local.schoolAccess === "login_form_seen")));
+    const rejected = local.schoolAccess === "login_form_seen";
+    const rejectedTuple = rejected && local.loginRecovery && !local.loginRecovery.failed ? local.loginRecovery.rejectedTuple : null;
+    // Auth can still report ready between the export deadline and its next alarm.
+    const expired = remote.cloud.state === "ready" && !remote.capabilities.canExport &&
+      (remote.cloud.usableUntil === null || remote.cloud.usableUntil <= Date.now());
+    const needsLogin = expired || sameTuple(rejectedTuple, tupleForSnapshot(remote)) ||
+      (reason === "user_retry" && (remote.cloud.state !== "ready" || rejected));
     const waiting = remote.cloud.retryAt !== null && Date.now() < remote.cloud.retryAt;
-    if ((userRecovery && remote.capabilities.canRetry && !waiting) ||
+    const preparing = ["logging_in", "refreshing", "queued"].includes(remote.cloud.state) && !!remote.cloud.operationId;
+    if ((needsLogin && remote.capabilities.canRetry && !waiting && !preparing) ||
         (!remote.capabilities.canExport && remote.capabilities.canEnsure && !waiting &&
          (["absent","expired","blocked"].includes(remote.cloud.state) ||
           (remote.cloud.state === "queued" && remote.cloud.operationId === null)))) {
@@ -244,36 +204,24 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       const versions = remote.versions;
       local = await updateLocalState(state => {
         if (state.localGeneration !== operationGeneration || state.loginRecovery?.id !== loginRecoveryId ||
-            !state.enabledIntent || state.manualOverride) return state;
+            !state.enabledIntent) return state;
         return { ...state,
-          recovery: state.recovery?.generation === versions.generation ? state.recovery : {
-            id:crypto.randomUUID(),generation:versions.generation,sessionVersion:versions.sessionVersion,
-            phase:"downloading",downloadRetries:0,writeRetries:0,nextAttemptAt:null,navigatedTabId:null },
-          loginRecovery: userRecovery && state.loginRecovery
+          recovery: state.recovery?.generation === versions.generation && state.recovery.sessionVersion === versions.sessionVersion
+            ? state.recovery : { id: crypto.randomUUID(), generation: versions.generation, sessionVersion: versions.sessionVersion },
+          loginRecovery: needsLogin && state.loginRecovery
             ? { ...state.loginRecovery, stage: "refreshing" } : state.loginRecovery };
       });
       if (local.localGeneration !== operationGeneration || local.loginRecovery?.id !== loginRecoveryId ||
-          !local.enabledIntent || local.manualOverride) return { outcome: "canceled" };
-      const response = await api.operate(userRecovery ? "retry_session" : "ensure_session",remote,
+          !local.enabledIntent) return { outcome: "canceled" };
+      const response = await api.operate(needsLogin ? "retry_session" : "ensure_session",remote,
         `${remote.identity.deviceId}:${remote.versions.generation}:${remote.versions.bindingEpoch}:${local.loginRecovery?.id ?? local.recovery!.id}`);
       local = await adopt(response.snapshot,local.localGeneration);
-      if (userRecovery && local.receipt?.result === "foreign") {
-        local = await updateLocalState(state => state.localGeneration === local.localGeneration
-          ? { ...state, receipt: null } : state);
-      }
       remote = local.snapshot!;
     }
-    if (!remote.capabilities.canExport || remote.cloud.state !== "ready") {
+    if (!remote.capabilities.canExport || remote.cloud.state !== "ready" ||
+        sameTuple(rejectedTuple, tupleForSnapshot(remote))) {
       await schedule(remote.presentation.nextCheckAt ?? Date.now()+PREPARING_SYNC_DELAY_MS);
       return { outcome: "partial" };
-    }
-    // A local rotation is not a missing Cookie. Do not reapply the same cloud
-    // session over it during a routine poll. A school recovery must still be
-    // able to install its genuinely new session, or the user can switch once.
-    if (locallyChangedCookies && locallyOwnedTgc && local.receipt?.result === "foreign" &&
-        sameTuple(local.receipt, tupleForSnapshot(remote)) &&
-        !hasManagedSwitch(local) && !rejectedHere) {
-      return { outcome: "needs_input" };
     }
     if (local.receipt && sameTuple(local.receipt,tupleForSnapshot(remote)) && local.localWriteState === "ready") {
       if (local.pendingAck) await ackCurrent(local);
@@ -281,21 +229,17 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       return { outcome: "success", noOp: true };
     }
     const generationFence = local.localGeneration;
-    const round: RecoveryRound = { id:crypto.randomUUID(),generation:remote.versions.generation,
-      sessionVersion:remote.versions.sessionVersion,phase:"downloading",downloadRetries:0,writeRetries:0,
-      nextAttemptAt:null,navigatedTabId:null };
-    await updateLocalState((state) => ({ ...state,recovery:round }));
     const envelope = await api.exportSession(remote);
     if (!sameTuple(envelope,tupleForSnapshot(remote)) || envelope.deviceId !== local.deviceId) throw new api.ApiFailure("SESSION_CHANGED");
     if (envelope.applyBefore <= Date.now()) throw new api.ApiFailure("STALE_SNAPSHOT");
     if ((await readLocalState()).localGeneration !== generationFence) return { outcome: "canceled" };
-    await updateLocalState((state) => ({ ...state,localWriteState:"writing" }));
+    await updateLocalState(state => state.localGeneration === generationFence
+      ? { ...state, localWriteState: "writing" } : state);
     activeApply = {
       envelope,
       startedAt: Date.now(),
     };
-    const applied = await applyEnvelope(envelope,{ localGeneration:generationFence,
-      allowForeignOnce:hasManagedSwitch(await readLocalState()) });
+    const applied = await applyEnvelope(envelope, { localGeneration: generationFence });
     const applyTelemetry = activeApply;
     activeApply = null;
     if (applied === "cancelled") {
@@ -308,16 +252,6 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       });
       return { outcome: "canceled", suppressSyncEvent: true };
     }
-    if (applied === "foreign_session") {
-      await updateLocalState((state) => ({ ...state,managedSwitch:null,localWriteState:"foreign_session",receipt:null,pendingAck:false }));
-      captureQuickloginOperation("cookie_apply", {
-        outcome: "needs_input",
-        trigger: telemetryTrigger(reason),
-        durationMs: durationFrom(applyTelemetry.startedAt),
-        operationId: applyTelemetry.envelope.exportId,
-      });
-      return { outcome: "needs_input", suppressSyncEvent: true };
-    }
     captureQuickloginOperation("cookie_apply", {
       outcome: "success",
       trigger: telemetryTrigger(reason),
@@ -326,19 +260,21 @@ async function runSyncInner(reason: SyncReason): Promise<SyncRunResult> {
       verification: "unverified",
     });
     local = await updateLocalState((state) => {
-      if (state.localGeneration !== generationFence || !state.enabledIntent || state.manualOverride) return state;
-      const restoring = state.loginRecovery?.stage === "restoring" && state.loginRecovery.rejectedTuple === null;
-      const recovered = !state.loginRecovery || (!state.loginRecovery.failed && (restoring || !sameTuple(state.loginRecovery.rejectedTuple, envelope)));
-      return { ...state,managedSwitch:null,receipt:{ deviceId:envelope.deviceId,generation:envelope.generation,
+      if (state.localGeneration !== generationFence || !state.enabledIntent) return state;
+      const round = state.loginRecovery;
+      const restoring = round?.stage === "restoring" &&
+        (round.rejectedTuple === null || (state.schoolAccess !== "login_form_seen" && sameTuple(round.rejectedTuple, envelope)));
+      const recovered = !round || (!round.failed && (restoring || !sameTuple(round.rejectedTuple, envelope)));
+      return { ...state,receipt:{ deviceId:envelope.deviceId,generation:envelope.generation,
         bindingEpoch:envelope.bindingEpoch,credentialRevision:envelope.credentialRevision,
         sessionVersion:envelope.sessionVersion,exportId:envelope.exportId,result:"applied",verifiedAt:Date.now() },
         pendingAck:true,appliedVersion:envelope.sessionVersion,localWriteState:"ready",
         schoolAccess:recovered ? "unverified" : state.schoolAccess,
-        loginRecovery:state.loginRecovery && recovered ? { ...state.loginRecovery,appliedExportId:envelope.exportId,
+        loginRecovery:round && recovered ? { ...round,appliedExportId:envelope.exportId,
           stage: restoring ? "restoring" : "refreshing",
-          rejectedTuple: restoring ? tupleForSnapshot(remote) : state.loginRecovery.rejectedTuple,
-          acknowledgedExportId:null } : state.loginRecovery,
-        recovery:{ ...round,phase:"finished" } };
+          rejectedTuple: restoring ? tupleForSnapshot(remote) : round.rejectedTuple,
+          acknowledgedExportId:null } : round,
+        recovery:null };
     });
     if (local.localGeneration === generationFence) await ackCurrent(local);
     return { outcome: "success", suppressSyncEvent: true };
@@ -405,7 +341,7 @@ export async function setEnabled(enabled: boolean,expectedConnectIntentId?:strin
     if (expectedConnectIntentId !== undefined && state.connectIntentId !== expectedConnectIntentId) return state;
     accepted=true;
     return { ...state,enabledIntent:enabled,
-    connectIntentId:null,managedSwitch:null,
+    connectIntentId:null,schoolAccess:"unverified",
     localGeneration:state.localGeneration+1,pendingCommand:{ id:crypto.randomUUID(),enabled },
     pendingOperation:enabled ? null : "disable",receipt:null,pendingAck:false,recovery:null,loginRecovery:null,
     localWriteState:"idle",localError:null };
@@ -415,51 +351,11 @@ export async function setEnabled(enabled: boolean,expectedConnectIntentId?:strin
   if (local.deviceId) await sync("enable");
   return true;
 }
-export async function enterManualMode(): Promise<void> {
-  await updateLocalState((state) => ({ ...state,manualOverride:true,localGeneration:state.localGeneration+1,
-    connectIntentId:null,managedSwitch:null,loginRecovery:null,
-    receipt:null,pendingAck:false,recovery:state.recovery ? { ...state.recovery,phase:"manual_required" } : null }));
-  void sync("popup");
-}
-export async function prepareAutomaticMode(): Promise<void> {
-  await updateLocalState((state) => ({ ...state,manualOverride:false,recovery:null,loginRecovery:null,localError:null,nextAttemptAt:null }));
-}
-export async function resumeAutomaticMode(): Promise<boolean> {
-  await prepareAutomaticMode();
-  void sync("user_retry").catch(recordFailure);
-  return true;
-}
-export async function retryAutomaticNow(): Promise<boolean> {
-  const state=await updateLocalState((current) => ({ ...current,nextAttemptAt:null,localError:null,
-    ...(current.loginRecovery?.failed && !current.manualOverride ? {recovery:null,loginRecovery:{
+export async function retryAutomaticNow(): Promise<void> {
+  await updateLocalState((current) => ({ ...current,nextAttemptAt:null,localError:null,
+    ...(current.loginRecovery?.failed ? {recovery:null,loginRecovery:{
       ...current.loginRecovery,id:crypto.randomUUID(),failed:false,appliedExportId:null,rejectedTuple:current.receipt,
       pages:current.loginRecovery.pages.map(page=>({...page,navigated:false})),
     }} : {}) }));
-  if (!state.manualOverride) {
-    await sync("user_retry");
-    return true;
-  }
-  return false;
-}
-export async function switchToManagedOnce(): Promise<boolean> {
-  const before = await readLocalState();
-  if (localCookieState(before) !== "foreign") return false;
-  const tgc = await snapshotLocalTgc();
-  let accepted = false;
-  await updateLocalState(state => {
-    const versions = state.snapshot?.versions;
-    if (state.deviceId !== before.deviceId || state.authGeneration !== before.authGeneration ||
-        state.localGeneration !== before.localGeneration ||
-        !state.deviceId || !versions || versions.bindingEpoch === null || versions.credentialRevision === null ||
-        !state.enabledIntent || state.manualOverride || state.authorization !== "authorized" ||
-        localCookieState(state) !== "foreign") return state;
-    accepted = true;
-    return { ...state, managedSwitch: { id:crypto.randomUUID(), deviceId:state.deviceId,
-      authGeneration:state.authGeneration, localGeneration:state.localGeneration, generation:versions.generation,
-      bindingEpoch:versions.bindingEpoch, credentialRevision:versions.credentialRevision, expiresAt:Date.now()+15*60_000, tgc },
-      localError:null, nextAttemptAt:null, localWriteState:"idle" };
-  });
-  if (!accepted) return false;
-  void sync("user_retry").catch(recordFailure);
-  return true;
+  await sync("user_retry");
 }

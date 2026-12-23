@@ -231,6 +231,7 @@ export async function startPinnedAuth({ authPath = defaultAuthPath(), outputDir,
     });
 
     const requireAuth = createRequire(join(authRoot, "package.json"));
+    const { unstable_splitSqlQuery } = requireAuth("wrangler");
     const { Miniflare, Log, LogLevel } = requireAuth("miniflare");
     if (schoolEnabled) school = await schoolPlatform(authRoot, resolve("e2e/school"));
     const authOptions = {
@@ -246,6 +247,7 @@ export async function startPinnedAuth({ authPath = defaultAuthPath(), outputDir,
       compatibilityDate: "2026-05-01",
       compatibilityFlags: ["nodejs_compat"],
       log: new Log(LogLevel.ERROR),
+      ratelimits: { PASSWORD_ATTEMPTS: { simple: { limit: 5, period: 60 } } },
       d1Databases: { DATABASE: "quicklogin-consumer-auth" },
       d1Persist: join(runtimeDir, "d1"),
       durableObjects: {
@@ -275,13 +277,18 @@ export async function startPinnedAuth({ authPath = defaultAuthPath(), outputDir,
       },
       outboundService: async request => {
         const url = new URL(request.url);
+        // Match Auth's isolated signup fixture. Never send a password check outside the runtime.
+        if (url.origin === "https://api.pwnedpasswords.com" && /^\/range\/[A-F0-9]{5}$/.test(url.pathname) && request.method === "GET") {
+          return new Response("00000000000000000000000000000000000:1");
+        }
         if (url.origin === "https://api.resend.com" && url.pathname === "/emails" && request.method === "POST") {
           const mail = await request.json();
           const { otp } = extractEmailSecrets(mail);
-          if (!otp) throw new Error("Unexpected external email payload");
+          if (!otp && !mail.subject?.startsWith("账号安全提醒 · ")) throw new Error("Unexpected external email payload");
+          if (otp?.length === 8) observedSecrets.add(otp);
           for (const recipient of [].concat(mail.to)) {
             if (!recipient.endsWith("@example.test")) throw new Error("Non-synthetic email denied");
-            mails.set(recipient, otp);
+            if (otp) mails.set(recipient, otp);
           }
           return Response.json({ id: randomUUID() });
         }
@@ -305,7 +312,8 @@ export async function startPinnedAuth({ authPath = defaultAuthPath(), outputDir,
 
     for (const file of (await readdir(join(authRoot, "drizzle/migrations"))).filter(file => file.endsWith(".sql")).sort()) {
       const sql = await readFile(join(authRoot, "drizzle/migrations", file), "utf8");
-      const statements = sql.replace(/^\s*--.*$/gm, "").split(";").map(value => value.trim()).filter(Boolean);
+      // A trigger body may contain more than one semicolon.
+      const statements = unstable_splitSqlQuery(sql);
       for (const statement of statements) await db.prepare(statement).run();
     }
     await db.prepare("INSERT INTO entitlement_config(key,value) VALUES ('invitation_required','1')").run();

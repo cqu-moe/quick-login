@@ -30,7 +30,7 @@ describe("device authorization", () => {
     const pending=authorizedFetch("/probe");
     const result=expect(pending).resolves.toMatchObject({status:200});
     await vi.waitFor(()=>expect(fetch).toHaveBeenCalledOnce());
-    await updateLocalState((state)=>({...state,manualOverride:true,localGeneration:state.localGeneration+1}));
+    await updateLocalState((state)=>({...state,enabledIntent:false,localGeneration:state.localGeneration+1}));
     release(Response.json({access_token:"new-access",refresh_token:"rotated-refresh",expires_in:300}));
     await result;
     expect((await chrome.storage.local.get("quicklogin.tokens"))["quicklogin.tokens"]).toMatchObject({refreshToken:"rotated-refresh"});

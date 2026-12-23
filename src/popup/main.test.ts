@@ -128,19 +128,19 @@ describe("popup responsiveness", () => {
     let completed = false;
     let finishRead!: (value: PopupInput) => void;
     const { send } = setup(async ({ type }) => {
-      if (type === "RESUME") { completed = true; return { ok: true }; }
+      if (type === "RETRY_LOCAL") { completed = true; return { ok: true }; }
       if (type === "GET_UI_STATE" && completed) return new Promise(resolve => { finishRead = resolve; });
-      return { ...readyInput, local: { ...readyInput.local, mode: "manual" } };
+      return { ...readyInput, local: { ...readyInput.local, cookieState: "write_failed" } };
     });
     await import("./main");
     await flush();
     const primary = document.querySelector<HTMLButtonElement>("button")!;
-    expect(primary.textContent).toBe("恢复快捷登录");
+    expect(primary.textContent).toBe("重试同步");
     primary.click();
     await flush();
     primary.click();
     await flush();
-    expect(send.mock.calls.filter(([message]) => message.type === "RESUME")).toHaveLength(1);
+    expect(send.mock.calls.filter(([message]) => message.type === "RETRY_LOCAL")).toHaveLength(1);
     finishRead(readyInput);
     await flush();
     expect(heading()).toBe("已就绪");
