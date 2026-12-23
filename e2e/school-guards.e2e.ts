@@ -5,8 +5,9 @@ import { captureArtifacts, extensionOrigin, networkEvents, recordEvent } from '.
 import { connectSchool, controlSchool, localState, popupEnabled, beginHeldRecovery, relay, until, overview, protectedValues, openSchoolForm, schoolUrl } from './school-helpers.ts';
 import { pauseWorkerAt, stopExtensionWorker } from './worker-debugger.ts';
 
-test('QUICKLOGIN-02 foreign cookies and ambiguous domain/path ownership survive sync and disable', { timeout: 240_000 }, async ({ app }) => {
+test('QUICKLOGIN-02 enabled sync replaces conflicting domain and path cookies, disable clears the cloud copy', { timeout: 240_000 }, async ({ app }) => {
   const { popup } = await connectSchool(app, 'school-foreign');
+  const old = (await localState(popup)).receipt!;
   await protectedValues(['foreign-school-session', 'foreign-domain-session', 'foreign-path-session']);
   await popup.evaluate(async () => {
     await chrome.cookies.set({ url: 'https://sso.cqu.edu.cn/login', name: 'SOURCEID_TGC', value: 'foreign-school-session', path: '/', secure: true, httpOnly: true });
@@ -14,31 +15,26 @@ test('QUICKLOGIN-02 foreign cookies and ambiguous domain/path ownership survive 
     await chrome.cookies.set({ url: 'https://sso.cqu.edu.cn/authserver/login', name: 'SOURCEID_TGC', value: 'foreign-path-session', path: '/authserver', secure: true });
     await chrome.runtime.sendMessage({ type: 'RETRY_LOCAL' });
   });
-  await until(() => localState(popup), state => state.localWriteState === 'foreign_session');
-  expect((await localState(popup)).receipt).toBe(null);
+  await until(() => localState(popup), state => !!state.receipt && state.receipt.exportId !== old.exportId && !state.pendingAck);
+  const copies = await popup.evaluate(async () => (await chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn', name: 'SOURCEID_TGC' }))
+    .map(cookie => ({ hostOnly: cookie.hostOnly, path: cookie.path, replaced: !cookie.value.startsWith('foreign-') })));
+  expect(copies).toEqual([{ hostOnly: true, path: '/', replaced: true }]);
   await popupEnabled(popup, false);
-  const preserved = await popup.evaluate(async () => {
-    const all = await chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn', name: 'SOURCEID_TGC' });
-    return ['foreign-school-session', 'foreign-domain-session', 'foreign-path-session'].every(value => all.some(cookie => cookie.value === value));
-  });
-  expect(preserved).toBe(true);
+  expect(await popup.evaluate(async () => (await chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn', name: 'SOURCEID_TGC' })).length)).toBe(0);
 });
 
-test('QUICKLOGIN-02 actual manual typing fences a late real school login and exposes recovery actions', { timeout: 240_000 }, async ({ app }) => {
+test('QUICKLOGIN-02 typing leaves enabled recovery running through the business page', { timeout: 240_000 }, async ({ app }) => {
   const { popup, context } = await connectSchool(app, 'school-manual');
   const page = await beginHeldRecovery(popup, context, 'manual');
   let navigations = 0; page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
   try {
     await page.getByLabel('学校账号').fill('manual-synthetic-user');
-    await until(() => localState(popup), state => state.manualOverride && !state.receipt);
+    await page.getByText('如需手动登录，请先关闭 QuickLogin 开关。', { exact: true }).waitFor();
     await controlSchool({ holdLogin: false });
-    await until(() => controlSchool(), value => value.events.some(event => event.kind === 'login_replied'));
-    await page.waitForTimeout(1500);
-    expect(navigations).toBe(0);
-    expect((await localState(popup)).receipt).toBe(null);
-    await page.getByRole('button', { name: '恢复快捷登录', exact: true }).waitFor();
-    await page.getByText('已切换为手动登录，可直接在下方输入。', { exact: true }).waitFor();
-    await captureArtifacts('manual-late-login-fenced', [page, popup]);
+    await page.getByRole('heading', { name: '已进入学校合成业务' }).waitFor({ timeout: 120_000 });
+    expect(navigations).toBe(1);
+    expect((await localState(popup)).receipt?.result).toBe('applied');
+    await captureArtifacts('typing-while-enabled', [page, popup]);
   } finally { await controlSchool({ holdLogin: false }); }
 });
 
@@ -72,7 +68,7 @@ test('QUICKLOGIN-02 two waiting school documents each navigate once after a new 
   });
   await until(() => localState(popup), state => state.receipt?.result === 'applied' && (state.lastConfirmedAt ?? 0) > beforeRotation);
   expect((await localState(popup)).receipt?.verifiedAt).not.toBe(null);
-  expect(await popup.evaluate(async () => (await chrome.cookies.get({ url: 'https://sso.cqu.edu.cn/', name: 'SESSION' }))?.value === 'local-rotation-before-recovery')).toBe(true);
+  expect(await popup.evaluate(async () => (await chrome.cookies.get({ url: 'https://sso.cqu.edu.cn/', name: 'SESSION' }))?.value === 'local-rotation-before-recovery')).toBe(false);
   const first = await beginHeldRecovery(popup, context, 'tab-first');
   const second = await openSchoolForm(context, 'tab-second');
   const secondDebugger = await context.newCDPSession(second);
@@ -109,7 +105,7 @@ test('QUICKLOGIN-02 two waiting school documents each navigate once after a new 
         expect(checked.localWriteState).toBe('ready');
         expect(checked.receipt?.result).toBe('applied');
         expect((checked.receipt?.verifiedAt ?? 0) > 0).toBe(true);
-        expect(checked.receipt?.exportId).toBe(beforeCheck.receipt!.exportId);
+        expect(checked.receipt?.sessionVersion).toBe(beforeCheck.receipt!.sessionVersion);
         expect(checked.pendingAck).toBe(false);
         expect(checked.managed).toEqual(beforeCheck.managed);
         await relay({ hold: false });
@@ -162,7 +158,7 @@ test('QUICKLOGIN-02 an expired genuine export cannot write cookies or send a suc
   } finally { await debugger_.resume().catch(() => {}); debugger_.close(); }
 });
 
-test('QUICKLOGIN-02 a school that still rejects the fresh write stops after one navigation with manual and retry actions', { timeout: 240_000 }, async ({ app }) => {
+test('QUICKLOGIN-02 a school that still rejects the fresh write stops after one navigation and offers retry', { timeout: 240_000 }, async ({ app }) => {
   const { popup, context } = await connectSchool(app, 'school-repeat-form');
   await controlSchool({ forceForm: true, expire: true, clearEvents: true });
   const page = await openSchoolForm(context, 'always-form');
@@ -170,7 +166,7 @@ test('QUICKLOGIN-02 a school that still rejects the fresh write stops after one 
   try {
     await until(() => localState(popup), state => state.loginRecovery?.failed === true);
     await page.getByRole('button', { name: '重试快捷登录', exact: true }).waitFor();
-    await page.getByRole('button', { name: '手动登录', exact: true }).waitFor();
+    await page.getByText('如需手动登录，请先关闭 QuickLogin 开关。', { exact: true }).waitFor();
     await page.waitForTimeout(5500);
     expect(navigations).toBe(1);
     expect((await localState(popup)).schoolAccess).toBe('login_form_seen');

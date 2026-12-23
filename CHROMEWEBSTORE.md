@@ -24,7 +24,7 @@ PR #35 全绿后已合并，正式 Canary 已发布并完成认证下载、包�
 
 名称：CQU 快捷登录
 
-简短描述（132 字符以内）：为重庆大学统一认证同步登录状态，减少重复登录；支持设备管理、手动登录和授权恢复。需要 CQU.MOE Auth 账号及 QuickLogin 使用资格。
+简短描述（132 字符以内）：为重庆大学统一认证同步登录状态，减少重复登录。开启后自动覆盖本地同名登录 Cookie，手动登录前请关闭开关。需要 CQU.MOE Auth 账号及 QuickLogin 使用资格。
 
 后台类别：工具（效率分类下）。主要语言：中文（中国）。
 
@@ -35,11 +35,11 @@ PR #35 全绿后已合并，正式 Canary 已发布并完成认证下载、包�
 ```text
 CQU 快捷登录为重庆大学统一认证同步登录状态，减少打开学校服务时的重复登录。
 
-你可以查看当前浏览器的准备和同步状态，暂停快捷登录，在已有学校登录与快捷登录之间明确选择，并在授权失效时重新连接当前设备。需要时也可以继续手动登录。
+扩展开启时，每次同步都会用云端学校登录信息覆盖本地同名 Cookie。需要手动登录时，请先关闭扩展开关。你可以查看同步进度，在授权失效时重新连接当前设备。
 
 使用前需要 CQU.MOE Auth 账号、已绑定的重庆大学账号和 QuickLogin 使用资格。当前仍为内测服务；安装扩展不会自动获得资格。
 
-安装后点击工具栏中的扩展图标，前往 Auth 完成设备授权，再等待扩展显示已就绪，然后打开需要统一认证的学校服务。服务故障或学校要求额外验证时，请按界面提示处理或手动登录。
+安装后点击工具栏中的扩展图标，前往 Auth 完成设备授权，再等待扩展显示已就绪，然后打开需要统一认证的学校服务。服务故障或学校要求额外验证时，请按界面提示处理，或关闭开关后手动登录。
 
 扩展仅访问 Auth、重庆大学统一认证站点及 CQU.MOE 诊断服务。扩展自身不读取或保存学校密码；Auth 在学校账号绑定和会话流程中处理必要凭据。扩展处理授权令牌和统一认证 Cookie，并在启用诊断时发送操作结果、耗时、有限错误分类，以及已连接账号的内部标识（未连接时使用独立安装标识）；诊断不上传 Cookie、账号凭据或输入内容。详细数据用途见隐私说明。
 
@@ -79,7 +79,7 @@ CQU 快捷登录为重庆大学统一认证同步登录状态，减少打开学�
 | alarms | Schedule SSO synchronization and bounded retries, including after the extension background worker restarts. Ready devices normally check every five minutes; preparing or refreshing states use shorter checks. |
 | identity | Open the CQU.MOE Auth authorization flow and receive the extension-specific callback so the user can authorize this installation. It uses authorization code with PKCE; no client secret is included in the extension. |
 | https://auth.cqu.moe/* | Authorize and reconnect this installation, register the device, reconcile its allowed state, retrieve the authorized SSO cookie snapshot and acknowledge application. |
-| https://sso.cqu.edu.cn/* | Apply and verify only university SSO cookies. A content script detects the SSO login form and displays quick-login or manual-login guidance without reading input values. |
+| https://sso.cqu.edu.cn/* | Apply and verify only university SSO cookies. A content script detects the SSO login form and displays sync status and instructions for disabling sync before manual login without reading input values. |
 | https://p.cqu.moe/* | Send diagnostic operation outcomes and errors through the CQU.MOE analytics proxy when diagnostics are enabled in the build. This helps diagnose failures of the quick-login functionality. It does not load executable code from this host. |
 
 `externally_connectable` 仅允许 `https://auth.cqu.moe/*`：用于 Auth 设置页发起当前设备的重新连接。审核说明中一起解释，不能扩大至其他站点。
@@ -98,7 +98,7 @@ CQU 快捷登录为重庆大学统一认证同步登录状态，减少打开学�
 | --- | --- | --- |
 | Personally identifiable information | 是 | 账号关联的设备/安装标识、设备名称与浏览器元数据；Auth 账号流程处理账号信息。随机标识不能作为“不收集”的理由。 |
 | Authentication information | 是 | OAuth 授权令牌、统一认证 Cookie；Auth 还处理学校账号绑定凭据。扩展本地 Cookie 回滚快照不会作为诊断上传。 |
-| User activity | 是（诊断启用时） | connect/sync/cookie_apply/enable/disable/resume/switch_managed 的结果与耗时，含版本、有限错误分类、已连接账号的内部标识或未连接时的独立安装标识。正式 canary 的 CI 注入新项目诊断配置；不录制扩展或学校页面。 |
+| User activity | 是（诊断启用时） | connect/sync/cookie_apply/enable/disable 的结果与耗时，含版本、有限错误分类、已连接账号的内部标识或未连接时的独立安装标识。正式 canary 的 CI 注入新项目诊断配置；不录制扩展或学校页面。 |
 | Website content | 是，限定本地 DOM 检测 | 仅检测统一认证登录页表单结构以展示提示；不读取输入值、不上传页面内容。 |
 | Web history | 否 | 内容脚本检查当前 SSO URL 和登录表单是否可见，不读取浏览历史列表、不记录其他站点浏览轨迹；Dashboard 将此项定义为访问的网站列表；此扩展不收集该列表。 |
 | Location | 是 | 服务端请求处理涉及来源 IP；诊断 SDK 配置 ip:false 及 $geoip_disable:true。不能据此推断代理访问日志或服务端地理解析完全不存在。 |
@@ -138,7 +138,7 @@ Chrome Web Store 拒绝 ZIP 中的 manifest.key；源清单与 canary 保留原�
 已按用户要求创建普通 Auth 专用审核账号，设置两台设备额度，密码登录验证成功；没有学校绑定，也不具备管理权限。审核员可体验 Auth 与 QuickLogin 界面，但验证实际学校 SSO 仍需要其自己的合法学校账号及绑定。审核说明必须披露这个限制，不能声称已提供全功能学校测试账号。禁止把个人日常账号、Cookie 或长期令牌写进仓库。凭据仅填 Dashboard 的 Test instructions，说明有效期和必要的验证步骤。
 
 ```text
-普通 Auth 审核账号，已验证邮箱、QuickLogin 额度 2 台，无学校绑定，也没有管理员权限。打开扩展并前往 https://auth.cqu.moe 登录；在“CQU 集成”页体验设备管理、开关与授权流程。真实学校 SSO 需要审核员自己的合法重庆大学账号，在该页面“绑定 CQU 账户”后完成学校要求的验证码；我们不是学校官方，无法提供学校测试账号。因此未绑定时不会进入已就绪状态。可验证重新连接提示、暂停及手动登录入口。支持：uu@401.moe
+普通 Auth 审核账号，已验证邮箱、QuickLogin 额度 2 台，无学校绑定，也没有管理员权限。打开扩展并前往 https://auth.cqu.moe 登录；在“CQU 集成”页体验设备管理、开关与授权流程。真实学校 SSO 需要审核员自己的合法重庆大学账号，在该页面“绑定 CQU 账户”后完成学校要求的验证码；我们不是学校官方，无法提供学校测试账号。因此未绑定时不会进入已就绪状态。可验证重新连接提示和快捷登录开关。支持：uu@401.moe
 ```
 
 ## 打包与提交流程

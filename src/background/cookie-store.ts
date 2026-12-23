@@ -1,4 +1,4 @@
-import { SCHOOL_LOGIN_PATHS, SCHOOL_SSO_ORIGIN } from "../shared/school-login";
+import { SCHOOL_SSO_HOST, SCHOOL_SSO_ORIGIN } from "../shared/school-login";
 import type { CookieEnvelope, ExportedCookie, LocalState, ManagedCookie } from "../shared/contracts";
 import { validateCookieEnvelope } from "../shared/cookie-validation";
 import { readLocalState, updateLocalState, updateLocalStateWith } from "./storage";
@@ -56,7 +56,7 @@ async function getExact(entry: Pick<ManagedCookie, "name" | "domain" | "path" | 
     storeId: entry.storeId,
   });
   const exact = candidates.find((cookie) =>
-    cookie.name === entry.name && cookie.domain === entry.domain &&
+    !cookie.partitionKey && cookie.name === entry.name && cookie.domain === entry.domain &&
     cookie.path === entry.path && cookie.storeId === entry.storeId
   ) ?? null;
   if (exact) return exact;
@@ -65,7 +65,7 @@ async function getExact(entry: Pick<ManagedCookie, "name" | "domain" | "path" | 
     name: entry.name,
     storeId: entry.storeId,
   });
-  return single && single.name === entry.name && single.domain === entry.domain &&
+  return single && !single.partitionKey && single.name === entry.name && single.domain === entry.domain &&
     single.path === entry.path && single.storeId === entry.storeId
     ? single
     : null;
@@ -105,23 +105,6 @@ function returnedCookieMatches(
        Math.abs(written.expirationDate - source.expires) < 1));
 }
 
-async function remove(entry: Pick<ManagedCookie, "name" | "domain" | "path" | "storeId">): Promise<boolean> {
-  const candidates = await chrome.cookies.getAll({
-    url: cookieUrl(entry.path), name: entry.name, storeId: entry.storeId,
-  });
-  const matching = candidates.filter((cookie) =>
-    (cookie.domain === "sso.cqu.edu.cn" || cookie.domain === ".sso.cqu.edu.cn") &&
-    (entry.path === cookie.path || entry.path.startsWith(cookie.path.endsWith("/") ? cookie.path : `${cookie.path}/`))
-  );
-  if (matching.some((cookie) => cookie.domain !== entry.domain || cookie.path !== entry.path)) return false;
-  await chrome.cookies.remove({
-    url: cookieUrl(entry.path),
-    name: entry.name,
-    storeId: entry.storeId,
-  });
-  return await getExact(entry) === null;
-}
-
 async function restore(cookie: chrome.cookies.Cookie): Promise<void> {
   const restored = await chrome.cookies.set({
     url: cookieUrl(cookie.path),
@@ -152,107 +135,62 @@ async function rollback(journal: CookieJournal, snapshots: CookieSnapshots | nul
       discarded = true;
       // A disable/revoke can commit while applyEnvelope holds the write lock. Remove
       // only the exact value this journal wrote; clearOwnedCookies runs afterward.
-      if (currentDigest === entry.expectedDigest && !await remove(entry)) complete = false;
+      if (current && currentDigest === entry.expectedDigest && !await expireExact(current)) complete = false;
       continue;
     }
-    if (currentDigest !== entry.expectedDigest) continue;
+    if (!current || currentDigest !== entry.expectedDigest) continue;
     if (entry.previousDigest === entry.expectedDigest) continue;
     const previous = snapshots?.[snapshotId(entry)];
-    if (previous == null) { if (!await remove(entry)) complete=false; }
+    if (previous == null) { if (!await expireExact(current)) complete = false; }
     else await restore(previous);
   }
   return complete ? discarded ? "discarded" : "restored" : "incomplete";
 }
 
-async function localTgcCandidates(): Promise<chrome.cookies.Cookie[]> {
-  const storeId = await normalStoreId();
-  const urls = SCHOOL_LOGIN_PATHS.map(path => `${SCHOOL_SSO_ORIGIN}${path}`);
-  const [lists, singles] = await Promise.all([
-    Promise.all([
-      chrome.cookies.getAll({ name: "SOURCEID_TGC", storeId }),
-      ...urls.map((url) => chrome.cookies.getAll({ url, name: "SOURCEID_TGC", storeId })),
-    ]),
-    Promise.all(urls.map((url) =>
-      chrome.cookies.get({ url, name: "SOURCEID_TGC", storeId })
-    )),
-  ]);
-  const presentSingles = singles.filter(
-    (cookie): cookie is chrome.cookies.Cookie => cookie !== null && cookie !== undefined
-  );
-  return [...new Map([...lists.flat(), ...presentSingles]
-    .filter((cookie) =>
-      cookie.domain === "sso.cqu.edu.cn" || cookie.domain === ".sso.cqu.edu.cn"
-    )
-    .map((cookie) => [
-      `${cookie.storeId}\0${cookie.domain}\0${cookie.path}\0${cookie.name}`,
-      cookie,
-    ])).values()];
+// A longer path or a domain cookie can shadow a host-only cookie with the same name.
+// Only the names in the current SSO export belong to this replacement.
+async function shadowCookies(managed: ManagedCookie[]): Promise<chrome.cookies.Cookie[]> {
+  const names = new Set(managed.map(entry => entry.name));
+  const targets = new Set(managed.map(snapshotId));
+  const cookies = await chrome.cookies.getAll({ domain: SCHOOL_SSO_HOST, storeId: managed[0].storeId });
+  return cookies.filter(cookie => !cookie.partitionKey && names.has(cookie.name) &&
+    (cookie.domain === SCHOOL_SSO_HOST || cookie.domain === `.${SCHOOL_SSO_HOST}`) &&
+    !targets.has(snapshotId(cookie)));
 }
 
-async function inspectTgc(managed: ManagedCookie[]): Promise<"missing" | "managed" | "foreign"> {
-  const cookies = await localTgcCandidates();
-  if (cookies.length === 0) return "missing";
-  for (const cookie of cookies) {
-    const owned = managed.find((entry) =>
-      entry.name === cookie.name && entry.domain === cookie.domain &&
-      entry.path === cookie.path && entry.storeId === cookie.storeId
-    );
-    if (!owned || owned.digest !== await digestCookie(cookie)) return "foreign";
-  }
-  return "managed";
-}
-
-export async function inspectLocalTgc(): Promise<"missing" | "managed" | "foreign"> {
-  return inspectTgc((await readLocalState()).managed);
-}
-
-export async function snapshotLocalTgc(): Promise<ManagedCookie[]> {
-  return Promise.all((await localTgcCandidates()).map(async cookie => ({
-    name: cookie.name, domain: cookie.domain, path: cookie.path, storeId: cookie.storeId,
-    digest: await digestCookie(cookie),
-  })));
-}
-
-export function hasManagedSwitch(local: LocalState): boolean {
-  const intent = local.managedSwitch, versions = local.snapshot?.versions;
-  return !!intent && Array.isArray(intent.tgc) && !!versions && intent.expiresAt > Date.now() &&
-    intent.deviceId === local.deviceId && intent.authGeneration === local.authGeneration &&
-    intent.localGeneration === local.localGeneration && local.enabledIntent && !local.manualOverride &&
-    local.authorization === "authorized" &&
-    intent.generation === versions.generation && intent.bindingEpoch === versions.bindingEpoch &&
-    intent.credentialRevision === versions.credentialRevision;
-}
-
-async function matchesTgc(expected: ManagedCookie[]): Promise<boolean> {
-  const current = await snapshotLocalTgc();
-  return current.length === expected.length && current.every(cookie => expected.some(entry =>
-    snapshotId(entry) === snapshotId(cookie) && entry.digest === cookie.digest));
+async function expireExact(cookie: chrome.cookies.Cookie): Promise<boolean> {
+  // cookies.remove selects by URL, so it can remove the new value instead.
+  await chrome.cookies.set({
+    url: cookieUrl(cookie.path), name: cookie.name, path: cookie.path,
+    ...(cookie.hostOnly ? {} : { domain: cookie.domain }),
+    secure: cookie.secure, httpOnly: cookie.httpOnly, storeId: cookie.storeId,
+    value: "", expirationDate: 0,
+  });
+  return await getExact(cookie) === null;
 }
 
 async function applyEnvelopeUnlocked(
   raw: CookieEnvelope | ExportEnvelope,
-  options: { localGeneration: number; allowForeignOnce: boolean }
-): Promise<"applied" | "foreign_session" | "cancelled"> {
+  options: { localGeneration: number }
+): Promise<"applied" | "cancelled"> {
   const envelope = raw.protocolVersion === 3 ? parseExportEnvelope(raw) : validateCookieEnvelope(raw);
   if ((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]) {
     await recoverJournal();
-    if ((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]) return "foreign_session";
+    if ((await chrome.storage.local.get(JOURNAL_KEY))[JOURNAL_KEY]) throw new SyncError("COOKIE_WRITE_TRANSIENT");
   }
   const state = await readLocalState();
-  if (state.deviceId !== envelope.deviceId || state.localGeneration !== options.localGeneration ||
-      state.serverGeneration !== envelope.generation ||
-      !state.enabledIntent || state.manualOverride) return "cancelled";
-  if (envelope.protocolVersion === 3 && (envelope.applyBefore <= Date.now() ||
-      !state.snapshot || !sameTuple(envelope, tupleForSnapshot(state.snapshot)))) return "cancelled";
-  const switchIntent = options.allowForeignOnce && hasManagedSwitch(state) ? state.managedSwitch : null;
-  if (options.allowForeignOnce && !switchIntent) return "foreign_session";
-  if (!switchIntent && await inspectLocalTgc() === "foreign") {
-    return "foreign_session";
+  const canWrite = (current: LocalState) =>
+    current.deviceId === envelope.deviceId && current.localGeneration === options.localGeneration &&
+    current.serverGeneration === envelope.generation && current.enabledIntent &&
+    (envelope.protocolVersion !== 3 || (envelope.applyBefore > Date.now() &&
+      current.authorization === "authorized" && current.snapshot?.authorization.policy === "enabled" &&
+      current.snapshot.observation === "fresh" && current.snapshot.freshUntil > Date.now() &&
+      sameTuple(envelope, tupleForSnapshot(current.snapshot))));
+  if (!canWrite(state)) return "cancelled";
+  async function checkWrite() {
+    if (!canWrite(await readLocalState())) throw new SyncError("COOKIE_WRITE_TRANSIENT");
   }
 
-  let expectedTgc = switchIntent?.tgc;
-  let consentConsumed = false;
-  let foreignSession = false;
   const storeId = await normalStoreId();
   const journal: CookieJournal = {
     id: crypto.randomUUID(),
@@ -281,36 +219,18 @@ async function applyEnvelopeUnlocked(
         session: cookie.expires === -1,
         expirationDate: target.expirationDate,
       };
+      const digest = await digestCookie(targetCookie);
       const entry = {
-        ...identity,
-        digest: await digestCookie(targetCookie),
+        ...identity, digest,
         previousDigest: previous ? await digestCookie(previous) : null,
-        expectedDigest: await digestCookie(targetCookie),
+        expectedDigest: digest,
         completed: false,
       };
       journal.entries.push(entry);
       snapshots[snapshotId(entry)] = previous;
       await writeJournal(journal, snapshots);
 
-      if (switchIntent && !consentConsumed) {
-        // Rollback or restart must not replay an attempted replacement.
-        await updateLocalState(current => {
-          if (current.managedSwitch?.id !== switchIntent.id || !hasManagedSwitch(current)) return current;
-          consentConsumed = true;
-          return { ...current, managedSwitch: null };
-        });
-        if (!consentConsumed) { foreignSession = true; throw new SyncError("COOKIE_WRITE_TRANSIENT"); }
-      }
-      if (expectedTgc && !await matchesTgc(expectedTgc)) {
-        foreignSession = true;
-        throw new SyncError("COOKIE_WRITE_TRANSIENT");
-      }
-      const unchanged = await getExact(identity);
-      const unchangedDigest = unchanged ? await digestCookie(unchanged) : null;
-      if (unchangedDigest !== entry.previousDigest) throw new SyncError("COOKIE_WRITE_TRANSIENT");
-      const beforeWrite = await readLocalState();
-      if (beforeWrite.localGeneration !== options.localGeneration || !beforeWrite.enabledIntent || beforeWrite.manualOverride ||
-          (envelope.protocolVersion === 3 && envelope.applyBefore <= Date.now())) throw new SyncError("COOKIE_WRITE_TRANSIENT");
+      await checkWrite();
       let written: chrome.cookies.Cookie | null;
       try {
         written = await chrome.cookies.set(target);
@@ -318,24 +238,18 @@ async function applyEnvelopeUnlocked(
         throw new SyncError("COOKIE_WRITE_TRANSIENT");
       }
       if (!written) throw new SyncError("COOKIE_PERMISSION_DENIED");
+      // Chrome can return the first same-name cookie for the URL even
+      // when it wrote the requested host-only value successfully.
       if (!returnedCookieMatches(written, cookie, storeId)) {
-        throw new SyncError("COOKIE_WRITE_TRANSIENT");
+        written = await getExact(identity);
+        if (!written || !returnedCookieMatches(written, cookie, storeId)) throw new SyncError("COOKIE_WRITE_TRANSIENT");
       }
       const writtenDigest = await digestCookie(written);
       entry.digest = writtenDigest;
       entry.expectedDigest = writtenDigest;
       entry.completed = true;
-      if (expectedTgc && cookie.name === "SOURCEID_TGC") {
-        expectedTgc = [...expectedTgc.filter(old => snapshotId(old) !== snapshotId(entry)),
-          { ...identity, digest: writtenDigest }];
-      }
       await writeJournal(journal, snapshots);
-      const current = await readLocalState();
-      if (current.localGeneration !== options.localGeneration ||
-          current.serverGeneration !== envelope.generation ||
-          !current.enabledIntent || current.manualOverride) {
-        throw new SyncError("COOKIE_WRITE_TRANSIENT");
-      }
+      await checkWrite();
     }
 
     const managed: ManagedCookie[] = [];
@@ -349,67 +263,47 @@ async function applyEnvelopeUnlocked(
         storeId: entry.storeId, digest: entry.expectedDigest,
       });
     }
-    if (expectedTgc && !await matchesTgc(expectedTgc)) {
-      foreignSession = true;
-      throw new SyncError("COOKIE_WRITE_TRANSIENT");
+    for (const extra of await shadowCookies(managed)) {
+      await checkWrite();
+      if (!await expireExact(extra)) throw new SyncError("COOKIE_WRITE_TRANSIENT");
     }
     const keep = new Set(managed.map(snapshotId));
-    let cleanupConflict=false;
     for (const old of state.managed) {
       if (keep.has(snapshotId(old))) continue;
       const current = await getExact(old);
-      if (current && await digestCookie(current) === old.digest && !await remove(old)) {
-        managed.push(old);
-        cleanupConflict=true;
+      if (current && await digestCookie(current) === old.digest) {
+        await checkWrite();
+        if (!await expireExact(current)) throw new SyncError("COOKIE_WRITE_TRANSIENT");
       }
     }
 
     journal.phase = "committed";
     await updateLocalStateWith({ [JOURNAL_KEY]: journal }, (current) => {
-      if (current.localGeneration !== options.localGeneration || !current.enabledIntent || current.manualOverride ||
-          current.serverGeneration !== envelope.generation) throw new SyncError("COOKIE_WRITE_TRANSIENT");
-      return { ...current, managed,
-        appliedVersion:cleanupConflict ? null : envelope.sessionVersion,
-        localWriteState:cleanupConflict ? "foreign_session" : "ready",
-        localError:cleanupConflict ? "LOCAL_COOKIE_CONFLICT" : null };
+      if (!canWrite(current)) throw new SyncError("COOKIE_WRITE_TRANSIENT");
+      return { ...current, managed, appliedVersion: envelope.sessionVersion, localWriteState: "ready", localError: null };
     });
     await clearJournal();
-    return cleanupConflict ? "foreign_session" : "applied";
+    return "applied";
   } catch (error) {
     const rollbackResult = await rollback(journal, snapshots);
     if (rollbackResult !== "incomplete") await clearJournal();
     else { journal.phase="writing"; await writeJournal(journal,snapshots); }
-    if (foreignSession) return "foreign_session";
     throw error;
   }
 }
 
-// TGC identifies the applied SSO session; auxiliary cookies may rotate on use.
-// Keep the original exact digests for deletion, replacement cleanup and rollback.
-async function inspectCookieContinuity(managed: ManagedCookie[]): Promise<"verified" | "missing" | "changed"> {
-  if (!managed.some(entry => entry.name === "SOURCEID_TGC")) return "missing";
-  const tgcState = await inspectTgc(managed);
-  if (tgcState === "foreign") return "changed";
-  let missing = tgcState === "missing";
+export async function matchesCookie(entry: ManagedCookie): Promise<boolean> {
+  const current = await getExact(entry);
+  return !!current && await digestCookie(current) === entry.digest;
+}
+
+export async function verifyManagedCookies(managed: ManagedCookie[]): Promise<boolean> {
+  if (!managed.some(entry => entry.name === "SOURCEID_TGC")) return false;
+  if ((await shadowCookies(managed)).length) return false;
   for (const entry of managed) {
-    const current = await getExact(entry);
-    if (!current) { missing = true; continue; }
-    if (entry.name === "SOURCEID_TGC" && await digestCookie(current) !== entry.digest) return "changed";
+    if (!await matchesCookie(entry)) return false;
   }
-  return missing ? "missing" : "verified";
-}
-
-export async function inspectManagedCookies(): Promise<"verified" | "missing" | "changed"> {
-  return inspectCookieContinuity((await readLocalState()).managed);
-}
-
-export async function verifyManagedCookies(): Promise<boolean> {
-  return await inspectManagedCookies() === "verified";
-}
-
-// Routine sync and a waiting school document must agree about the same cookies.
-export async function verifyRecoveryCookies(managed: ManagedCookie[]): Promise<boolean> {
-  return await inspectCookieContinuity(managed) === "verified";
+  return true;
 }
 
 async function clearOwnedCookiesUnlocked(): Promise<void> {
@@ -417,10 +311,9 @@ async function clearOwnedCookiesUnlocked(): Promise<void> {
   const remaining: ManagedCookie[] = [];
   for (const entry of state.managed) {
     const current = await getExact(entry);
-    if (current && await digestCookie(current) === entry.digest) {
-      if (!await remove(entry)) remaining.push(entry);
+    if (current && await digestCookie(current) === entry.digest && !await expireExact(current)) {
+      remaining.push(entry);
     }
-    else if (current) remaining.push(entry);
   }
   await updateLocalState((current) => ({
     ...current,
@@ -448,7 +341,7 @@ async function recoverJournal(): Promise<void> {
     await updateLocalState((state) => ({ ...state, localWriteState:"idle",
       receipt:null,pendingAck:false }));
   } else {
-    await updateLocalState((state) => ({ ...state, localWriteState:"foreign_session",
+    await updateLocalState((state) => ({ ...state, localWriteState:"error",
       localError:"LOCAL_COOKIE_CONFLICT",receipt:null,pendingAck:false }));
   }
 }
@@ -463,8 +356,8 @@ function serializeCookieWrite<T>(operation: () => Promise<T>): Promise<T> {
 
 export function applyEnvelope(
   raw: CookieEnvelope | ExportEnvelope,
-  options: { localGeneration: number; allowForeignOnce: boolean }
-): Promise<"applied" | "foreign_session" | "cancelled"> {
+  options: { localGeneration: number }
+): Promise<"applied" | "cancelled"> {
   return serializeCookieWrite(() => applyEnvelopeUnlocked(raw, options));
 }
 

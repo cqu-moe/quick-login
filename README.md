@@ -2,7 +2,11 @@
 
 Chrome MV3 扩展，为每个安装实例维护独立的重庆大学统一认证会话。Auth 负责设备授权、额度、云端学校会话和撤销；扩展后台按版本同步限定于 `sso.cqu.edu.cn` 的 Cookie，不读取或保存学校密码。
 
-源码版本以 `package.json` 为准，协议版本和消息结构以 Auth 生成的 `src/shared/protocol-v3.generated.ts` 为准；发布及线上读回证据见 [发布记录](docs/operations/quicklogin-release.md)。Auth 与插件共用状态契约，通过 reconcile 对账、持久恢复作业、带完整版本的 Cookie 导出和应用回执完成同步。网络失联、学校密码问题、设备退出和浏览器同步失败分别处理；只有当前会话已写入并确认后才显示“已就绪”。[完整设计](docs/superpowers/specs/2026-09-15-quicklogin-020-protocol-design.md)记录状态、恢复与升级规则。
+扩展开启时，云端登录信息会覆盖统一认证域下的同名 Cookie。**如需手动登录，请先关闭插件开关。**
+
+扩展用 `reconcile` 检查云端版本。版本变化或本地 Cookie 不一致时，扩展通过 `exports` 获取登录信息，写入并读回核对后提交 `receipts`。回执只确认本地写入，学校仍可能要求登录。主票缺失时可补写一次，学校再次拒绝就用 `retry_session` 申请新会话。
+
+源码版本见 `package.json`，v3 消息结构由 Auth 生成到 `src/shared/protocol-v3.generated.ts`。详见[协议设计](docs/superpowers/specs/2026-09-15-quicklogin-020-protocol-design.md)和[发布记录](docs/operations/quicklogin-release.md)。
 
 本仓库是正式扩展源码；`experiment/` 仅保留早期验证材料，不能作为 Chrome 加载目录。
 
@@ -44,7 +48,7 @@ pnpm run check:package
 
 网站总开关控制整个账号；插件子开关只控制当前安装实例。关闭总开关保留名额和子开关意图；退出设备会立即撤销该 grant。额度按已启用且未退出的设备计数，降低额度会停用较旧设备，不会退出它们。
 
-扩展只覆盖自己仍能通过摘要确认拥有的 SSO Cookie。遇到外来 `SOURCEID_TGC` 默认保留；用户必须明确选择“切换为快捷登录”才允许一次替换。手动模式继续心跳和云端维护，但暂停本地覆盖。
+关闭或撤销授权后，扩展会取消旧任务，只清理仍与扩展写入记录一致的 Cookie。
 
 ## 验证边界
 

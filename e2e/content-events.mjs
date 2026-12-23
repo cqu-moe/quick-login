@@ -27,7 +27,7 @@ try {
     async sendMessage(message) {
       sent.push(message.type);
       if (message.type === 'RETRY_AUTOMATIC') return { kind: 'navigating' };
-      return { kind: 'manual_required', message: '请重试。' };
+      return { kind: 'attention', message: '请重试。' };
     }
   } };`);
   await isolated(await readFile("dist/content.js", "utf8"));
@@ -42,18 +42,13 @@ try {
     document.querySelector("input").dispatchEvent(new Event("input", { bubbles: true }));
   });
   assert.deepEqual(await isolated("sent"), ["LOGIN_FORM_VISIBLE"]);
-  await retry.click();
+  await page.getByLabel("账号", { exact: true }).fill("synthetic-user");
+  await page.getByText("如需手动登录，请先关闭 QuickLogin 开关。", { exact: true }).waitFor();
+  assert.deepEqual(await isolated("sent"), ["LOGIN_FORM_VISIBLE"]);
+  await retry.press("Enter");
   await page.getByText("正在恢复快捷登录，请稍候。", { exact: true }).waitFor();
   assert.deepEqual(await isolated("sent"), ["LOGIN_FORM_VISIBLE", "RETRY_AUTOMATIC"]);
-  await page.getByRole("button", { name: "手动登录", exact: true }).press("Enter");
-  await retry.waitFor();
-  assert.equal(await isolated("sent.at(-1)"), "ENTER_MANUAL");
-  await retry.click();
-  await page.getByText("正在恢复快捷登录，请稍候。", { exact: true }).waitFor();
-  await page.getByLabel("账号", { exact: true }).fill("synthetic-user");
-  await retry.waitFor();
-  assert.deepEqual(await isolated("sent"), ["LOGIN_FORM_VISIBLE", "RETRY_AUTOMATIC", "ENTER_MANUAL", "RETRY_AUTOMATIC", "ENTER_MANUAL"]);
-  console.log("PASS: page-world action tampering and synthetic events blocked; trusted mouse, keyboard and typing preserved");
+  console.log("PASS: synthetic actions blocked, typing leaves sync enabled, trusted retry works");
 } finally {
   await browser.close();
 }

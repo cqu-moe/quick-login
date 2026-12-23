@@ -60,23 +60,12 @@ export interface RecoveryRound {
   id: string;
   generation: number;
   sessionVersion: number | null;
-  phase: "downloading" | "writing" | "navigated" | "manual_required" | "finished";
-  downloadRetries: number;
-  writeRetries: number;
-  nextAttemptAt: number | null;
-  navigatedTabId: number | null;
-  navigatedDocumentId?: string | null;
 }
 
 export interface LocalState {
   schemaVersion: 2;
   authGeneration: number;
   connectIntentId: string | null;
-  managedSwitch?: {
-    id: string; deviceId: string; authGeneration: number; localGeneration: number;
-    generation: number; bindingEpoch: number; credentialRevision: number; expiresAt: number;
-    tgc: ManagedCookie[];
-  } | null;
   installationId: string;
   centralUserId: string | null;
   registrationId: string;
@@ -107,12 +96,11 @@ export interface LocalState {
   localGeneration: number;
   serverGeneration: number | null;
   enabledIntent: boolean;
-  manualOverride: boolean;
   appliedVersion: number | null;
   managed: ManagedCookie[];
   recovery: RecoveryRound | null;
   status: DeviceStatus | null;
-  localWriteState: "idle" | "writing" | "ready" | "foreign_session" | "error";
+  localWriteState: "idle" | "writing" | "ready" | "error";
   lastError: ErrorCode | null;
   pendingOperation: "disable" | null;
 }

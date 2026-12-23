@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installChromeFake } from "../test/chrome-fake";
 import { readySnapshot as snapshot, envelope } from "../test/protocol-fixtures";
-import { initialLocalState, LOCAL_STATE_KEY, readLocalState, updateLocalState } from "./storage";
+import { initialLocalState, LOCAL_STATE_KEY, readLocalState } from "./storage";
 import { handleContentMessage, handleMessage } from "./messages";
 import { sync, retryAutomaticNow, setEnabled } from "./sync";
-import { clearOwnedCookies } from "./cookie-store";
-import * as cookieStore from "./cookie-store";
 import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import * as api from "./api-v3";
 import * as telemetry from "./posthog";
@@ -122,7 +120,7 @@ it("does not navigate using a previous completed recovery while the cloud is sti
   const result = await handleContentMessage({ type: "LOGIN_FORM_VISIBLE" }, sender);
   expect(result.kind).not.toBe("navigating");
   await sync("alarm");
-  expect(await handleContentMessage({type:"GET_UI_STATE"},sender)).toMatchObject({kind:"manual_required",action:null});
+  expect(await handleContentMessage({type:"GET_UI_STATE"},sender)).toMatchObject({kind:"attention",action:null});
   expect(fake.tabUpdates).toHaveLength(0);
 });
 
@@ -147,7 +145,7 @@ it("waits for the new session ACK, then navigates the waiting document once and 
   expect(fake.tabUpdates).toHaveLength(1);
   expect(api.operate).toHaveBeenCalledTimes(retries);
   expect(await handleContentMessage({type:"LOGIN_FORM_VISIBLE"},{...sender,documentId:"still-login"}))
-    .toMatchObject({kind:"manual_required"});
+    .toMatchObject({kind:"attention"});
   expect(derivePopupView(await handleMessage({type:"GET_UI_STATE"}) as PopupInput).heading).not.toMatch(/已就绪|当前可用/);
 });
 
@@ -166,7 +164,7 @@ it("shares an in-flight recovery between waiting tabs but never lends its comple
 });
 
 it.each(["renewed", "shortened", "value", "same-site", "security", "missing", "foreign-tgc", "foreign-domain-tgc", "foreign-path-tgc"] as const)(
-  "finishes an acknowledged waiting page after auxiliary rotation only while its TGC remains owned: %s", async change => {
+  "rechecks and repairs cookies before navigating a delayed waiter: %s", async change => {
     await startRecovery();
     const second = {...sender,tab:{id:8},documentId:"delayed-waiter"} as chrome.runtime.MessageSender;
     await handleContentMessage({type:"LOGIN_FORM_VISIBLE"},second);
@@ -188,75 +186,25 @@ it.each(["renewed", "shortened", "value", "same-site", "security", "missing", "f
     else if (change === "same-site") auxiliary.sameSite = "unspecified";
     else if (change === "security") fake.getCookie("SOURCEID_TGC")!.httpOnly = false;
     else auxiliary.expirationDate = originalExpiry + (change === "renewed" ? 60 : -60);
-    if (change !== "missing") await sync("popup");
-    const exports = vi.mocked(api.exportSession).mock.calls.length;
-    const acknowledgments = vi.mocked(api.acknowledge).mock.calls.length;
-    const result = await handleContentMessage({type:"GET_UI_STATE"},second);
-    const sameSession = ["renewed", "shortened", "value", "same-site"].includes(change);
-    expect(result.kind === "navigating").toBe(sameSession);
-    expect(fake.tabUpdates.map(update=>update.tabId)).toEqual(sameSession ? [7,8] : [7]);
-    expect(api.exportSession).toHaveBeenCalledTimes(exports);
-    expect(api.acknowledge).toHaveBeenCalledTimes(acknowledgments);
-    if (sameSession) {
-      expect((await readLocalState()).receipt).toMatchObject({result:"applied",verifiedAt:expect.any(Number)});
-      await clearOwnedCookies();
-      expect(fake.getCookie("auxiliary")).toEqual(auxiliary);
-    }
+    expect(await handleContentMessage({type:"GET_UI_STATE"},second)).not.toMatchObject({kind:"navigating"});
+    expect(fake.tabUpdates.map(update=>update.tabId)).toEqual([7]);
+    await sync("popup");
+    expect(await handleContentMessage({type:"GET_UI_STATE"},second)).toMatchObject({kind:"navigating"});
+    expect(fake.tabUpdates.map(update=>update.tabId)).toEqual([7,8]);
+    expect(fake.getCookie("auxiliary")?.value).toBe("same-school-session");
+    expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-session-8");
   }
 );
 
-it("does not restore ready or navigate when manual input cancels an outstanding ACK",async()=>{
+it("replaces a QR login when a new cloud session is ready", async () => {
   await startRecovery();
-  const acknowledge=publishNewSession();
-  let release!:()=>void;
-  const gate=new Promise<void>(resolve=>{release=resolve;});
-  let entered!:()=>void;
-  const started=new Promise<void>(resolve=>{entered=resolve;});
-  vi.mocked(api.acknowledge).mockImplementation(async applied=>{entered();await gate;return acknowledge(applied);});
-  const syncing=sync("alarm");
-  try {
-    await started;
-    expect(await handleContentMessage({type:"ENTER_MANUAL"},sender)).toMatchObject({kind:"manual_required"});
-  } finally {release();await syncing;}
-  expect(await handleContentMessage({type:"GET_UI_STATE"},sender)).toMatchObject({kind:"manual_required"});
-  expect(fake.tabUpdates).toHaveLength(0);
-  expect(derivePopupView(await handleMessage({type:"GET_UI_STATE"}) as PopupInput).heading).toBe("已切换为手动登录");
-});
-
-it.each(["retained", "missing"])("recognizes a QR login while cloud recovery is pending with a %s receipt", async previous => {
-  await startRecovery();
-  if (previous === "missing") {
-    await chrome.cookies.remove({ url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", storeId: "0" });
-    await sync("alarm");
-    expect((await readLocalState()).receipt).toBeNull();
-  }
-  // QR login writes a new school session without a trusted text-input event.
-  await chrome.cookies.set({ url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", path: "/",
-    value: "synthetic-qr-login", storeId: "0", secure: true, httpOnly: true, sameSite: "lax" });
-  const writes = vi.spyOn(chrome.cookies, "set");
+  fake.getCookie("SOURCEID_TGC")!.value = "synthetic-qr-login";
   await sync("alarm");
-  expect(derivePopupView(await handleMessage({ type: "GET_UI_STATE" }) as PopupInput))
-    .toMatchObject({ heading: "正在保留已有学校登录", tone: "neutral", actions: ["switch_managed"] });
-  expect(await handleContentMessage({ type: "GET_UI_STATE" }, sender))
-    .toMatchObject({ kind: "manual_required", action: null });
+  expect(fake.tabUpdates).toHaveLength(0);
   publishNewSession();
   await sync("alarm");
-  expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-qr-login");
-  expect(writes).not.toHaveBeenCalled();
-  expect(fake.tabUpdates).toHaveLength(0);
-});
-
-it("resumes recovery after a preserved QR login disappears", async () => {
-  await chrome.cookies.set({ url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", path: "/",
-    value: "synthetic-qr-login", storeId: "0", secure: true, httpOnly: true, sameSite: "lax" });
-  await sync("alarm");
-  expect(derivePopupView(await handleMessage({ type: "GET_UI_STATE" }) as PopupInput).heading)
-    .toBe("正在保留已有学校登录");
-  await chrome.cookies.remove({ url: "https://sso.cqu.edu.cn/", name: "SOURCEID_TGC", storeId: "0" });
-  await handleContentMessage({ type: "LOGIN_FORM_VISIBLE" }, sender);
-  await sync("alarm");
+  expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-session-8");
   expect(await handleContentMessage({ type: "GET_UI_STATE" }, sender)).toEqual({ kind: "navigating" });
-  expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-session");
 });
 
 it("reapplies a missing browser Cookie without forcing another school login",async()=>{
@@ -266,6 +214,22 @@ it("reapplies a missing browser Cookie without forcing another school login",asy
   expect(api.operate).not.toHaveBeenCalled();
   expect(await handleContentMessage({type:"GET_UI_STATE"},sender)).toEqual({kind:"navigating"});
   expect(fake.getCookie("SOURCEID_TGC")).not.toBeNull();
+});
+
+it("keeps a hidden school tab waiting for the latest acknowledged copy of a restored ticket", async () => {
+  fake.cookieStore.clear();
+  await handleContentMessage({ type:"LOGIN_FORM_VISIBLE" }, sender);
+  await sync("alarm");
+  const popup = derivePopupView(await handleMessage({ type:"GET_UI_STATE" }) as PopupInput);
+  expect(popup.tone).toBe("busy");
+  expect(popup.description).toContain("返回学校页面");
+  fake.getCookie("SOURCEID_TGC")!.value = "changed-before-navigation";
+  expect(await handleContentMessage({ type:"GET_UI_STATE" }, sender)).toMatchObject({ kind:"recovering" });
+  vi.mocked(api.exportSession).mockResolvedValue({ ...envelope(), exportId:"second-copy" });
+  await sync("popup");
+  expect(api.operate).not.toHaveBeenCalled();
+  expect((await readLocalState()).loginRecovery?.acknowledgedExportId).toBe("second-copy");
+  expect(await handleContentMessage({ type:"GET_UI_STATE" }, sender)).toEqual({ kind:"navigating" });
 });
 
 it.each(["removed", "retained", "removed-before-reconcile-failure"] as const)("refreshes once when the restored cloud ticket is rejected and %s by school", async rejection => {
@@ -297,7 +261,7 @@ it.each(["removed", "retained", "removed-before-reconcile-failure"] as const)("r
   expect(fake.tabUpdates).toHaveLength(2);
   await chrome.cookies.remove({url:"https://sso.cqu.edu.cn/",name:"SOURCEID_TGC"});
   expect(await handleContentMessage({type:"LOGIN_FORM_VISIBLE"},{...sender,documentId:"fresh-ticket-rejected"}))
-    .toMatchObject({kind:"manual_required"});
+    .toMatchObject({kind:"attention"});
   await sync("alarm");
   expect(api.operate).toHaveBeenCalledTimes(1);
   expect(fake.tabUpdates).toHaveLength(2);
@@ -345,34 +309,16 @@ it("keeps both cached-session waiters in the same fresh recovery when their reje
   expect(fake.tabUpdates.map(update=>update.tabId)).toEqual([7,8,7,8]);
 });
 
-it("cancels a rejected-ticket refresh when manual input arrives during the final Cookie check", async () => {
-  fake.cookieStore.clear();
-  await handleContentMessage({type:"LOGIN_FORM_VISIBLE"},sender);
-  await sync("alarm");
-  expect(await handleContentMessage({type:"GET_UI_STATE"},sender)).toEqual({kind:"navigating"});
-  fake.cookieStore.clear();
-  await observeSchoolLogin({tabId:7,documentId:"rejected-before-manual"});
-  await updateLocalState(state => ({...state,receipt:null,localWriteState:"idle"}));
-  vi.spyOn(cookieStore,"inspectLocalTgc").mockImplementationOnce(async () => {
-    await handleContentMessage({type:"ENTER_MANUAL"},sender);
-    return "missing";
-  });
-  await sync("login_form");
-  expect(api.operate).not.toHaveBeenCalled();
-  expect(await readLocalState()).toMatchObject({manualOverride:true,loginRecovery:null});
-  expect(fake.tabUpdates).toHaveLength(1);
-});
-
 it("lets an explicit popup retry recover the document where the last navigation failed",async()=>{
   await startRecovery();
   publishNewSession();
   await sync("alarm");
   expect(await handleContentMessage({type:"GET_UI_STATE"},sender)).toEqual({kind:"navigating"});
   const rejectedPage={...sender,documentId:"login-after-recovery"};
-  expect(await handleContentMessage({type:"LOGIN_FORM_VISIBLE"},rejectedPage)).toMatchObject({kind:"manual_required"});
+  expect(await handleContentMessage({type:"LOGIN_FORM_VISIBLE"},rejectedPage)).toMatchObject({kind:"attention"});
   const operations=vi.mocked(api.operate).mock.calls.length;
   await sync("alarm");
-  expect(await handleContentMessage({type:"GET_UI_STATE"},rejectedPage)).toMatchObject({kind:"manual_required"});
+  expect(await handleContentMessage({type:"GET_UI_STATE"},rejectedPage)).toMatchObject({kind:"attention"});
   expect(api.operate).toHaveBeenCalledTimes(operations);
   publishNewSession(9);
   await retryAutomaticNow();
@@ -434,4 +380,32 @@ it("rejects page recovery requests outside the exact SSO login page",async()=>{
   await expect(handleContentMessage({type:"LOGIN_FORM_VISIBLE"},{...sender,url:"https://attacker.example/login"}))
     .rejects.toThrow("FORBIDDEN");
   expect(fake.tabUpdates).toHaveLength(0);
+});
+
+it.each(["navigated", "hidden", "receipt lost"] as const)(
+  "does not replay a restored version on a second portal visit when the first tab is %s", async first => {
+    fake.cookieStore.clear();
+    await handleContentMessage({ type: "LOGIN_FORM_VISIBLE" }, sender);
+    await sync("alarm");
+    if (first !== "hidden") await handleContentMessage({ type: "GET_UI_STATE" }, sender);
+    fake.cookieStore.clear();
+    if (first === "receipt lost") {
+      vi.mocked(api.reconcile).mockRejectedValueOnce(new api.ApiFailure("INTERNAL_STATE_UNAVAILABLE"));
+      await sync("popup");
+      expect((await readLocalState()).receipt).toBeNull();
+    }
+    const second = { ...sender, tab: { id: 8 }, documentId: "second-portal" } as chrome.runtime.MessageSender;
+    await handleContentMessage({ type: "LOGIN_FORM_VISIBLE" }, second);
+    await sync("alarm");
+    expect(api.operate).toHaveBeenCalledWith("retry_session", expect.anything(), expect.any(String));
+    expect(api.operate).toHaveBeenCalledTimes(1);
+    expect(api.exportSession).toHaveBeenCalledTimes(2);
+    expect(fake.tabUpdates).toHaveLength(first === "hidden" ? 0 : 1);
+  }
+);
+
+it("overwrites a locally replaced login on the next enabled sync without asking", async () => {
+  fake.getCookie("SOURCEID_TGC")!.value = "synthetic-replacement";
+  await sync("popup");
+  expect(fake.getCookie("SOURCEID_TGC")?.value).toBe("synthetic-session");
 });

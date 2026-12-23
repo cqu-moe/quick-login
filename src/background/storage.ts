@@ -8,7 +8,6 @@ export const initialLocalState = (): LocalState => ({
   schemaVersion: 2,
   authGeneration: 0,
   connectIntentId: null,
-  managedSwitch: null,
   installationId: crypto.randomUUID(),
   centralUserId: null,
   registrationId: crypto.randomUUID(),
@@ -31,7 +30,6 @@ export const initialLocalState = (): LocalState => ({
   localGeneration: 0,
   serverGeneration: null,
   enabledIntent: false,
-  manualOverride: false,
   appliedVersion: null,
   managed: [],
   recovery: null,
@@ -52,12 +50,24 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
 async function load(): Promise<LocalState> {
   const stored = await chrome.storage.local.get([LOCAL_STATE_KEY, LEGACY_STATE_KEY, SCHEMA_KEY]);
   if (typeof stored[SCHEMA_KEY] === "number" && stored[SCHEMA_KEY] > 2) throw new Error("QUICKLOGIN_UPDATE_REQUIRED");
-  const current = stored[LOCAL_STATE_KEY] as Partial<LocalState> | undefined;
+  type StoredState = Partial<Omit<LocalState, "localWriteState">> & {
+    manualOverride?: boolean;
+    managedSwitch?: unknown;
+    localWriteState?: LocalState["localWriteState"] | "foreign_session";
+  };
+  const current = stored[LOCAL_STATE_KEY] as StoredState | undefined;
   if (current !== undefined) {
     if (current.schemaVersion !== 2) throw new Error("QUICKLOGIN_UPDATE_REQUIRED");
     if (!Number.isSafeInteger(current.localGeneration) || typeof current.installationId !== "string" ||
         typeof current.reportEpoch !== "string" || !Array.isArray(current.managed)) throw new Error("INVALID_LOCAL_STATE");
-    return structuredClone({ ...current, centralUserId: current.centralUserId ?? null }) as LocalState;
+    // Older builds paused an enabled device after typing or a local login.
+    const { manualOverride, managedSwitch, ...state } = current;
+    if (manualOverride || managedSwitch || state.localWriteState === "foreign_session" ||
+        state.receipt?.result === "foreign" || state.receipt?.result === "manual") {
+      Object.assign(state, { localWriteState: "idle", receipt: null, pendingAck: false,
+        localError: null, appliedVersion: null, loginRecovery: null, schoolAccess: "unverified" });
+    }
+    return structuredClone({ ...state, centralUserId: state.centralUserId ?? null }) as LocalState;
   }
   const legacy = stored[LEGACY_STATE_KEY] as (Partial<Omit<LocalState, "schemaVersion">> & { schemaVersion?: number }) | undefined;
   if (legacy?.schemaVersion !== undefined && legacy.schemaVersion > 1) throw new Error("QUICKLOGIN_UPDATE_REQUIRED");
@@ -67,7 +77,6 @@ async function load(): Promise<LocalState> {
     next.localGeneration = Number.isSafeInteger(legacy.localGeneration) ? legacy.localGeneration! + 1 : 1;
     next.serverGeneration = Number.isSafeInteger(legacy.serverGeneration) ? legacy.serverGeneration! : null;
     next.enabledIntent = legacy.enabledIntent === true;
-    next.manualOverride = legacy.manualOverride === true;
     next.managed = Array.isArray(legacy.managed) ? legacy.managed : [];
     next.authorization = next.deviceId ? "authorized" : "disconnected";
     if (legacy.pendingOperation === "disable") {

@@ -84,9 +84,7 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   await popup.getByRole('heading', { name: '已就绪', exact: true }).waitFor();
   expect(loads).toBe(2);
   await captureArtifacts('school-business-and-ack', [page, popup]);
-  // The school response rotates auxiliary cookies. Their ownership digests must
-  // remain unchanged: normal reconciliation preserves the acknowledged session
-  // without claiming deletion/overwrite authority over the renewed cookies.
+  // The next enabled sync must repair every rotated value, including auxiliary cookies.
   const schoolCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
   await protectedValues(schoolCookies.map(cookie => cookie.value).filter(Boolean));
   for (const name of ['path_cookie', 'domain_cookie']) {
@@ -120,17 +118,18 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   const operationsAfter = await networkEvents();
   for (const operation of ['/exports', '/receipts']) {
     expect(operationsAfter.filter(event => event.path.endsWith(operation)).length)
-      .toBe(operationsBefore.filter(event => event.path.endsWith(operation)).length);
+      .toBe(operationsBefore.filter(event => event.path.endsWith(operation)).length + 1);
   }
   const checked = await localState(popup);
   expect(checked.localWriteState).toBe('ready');
   expect(checked.receipt?.result).toBe('applied');
   expect((checked.receipt?.verifiedAt ?? 0) > 0).toBe(true);
-  expect(checked.receipt?.exportId).toBe(current.receipt!.exportId);
+  expect(checked.receipt?.exportId).not.toBe(current.receipt!.exportId);
+  expect(checked.receipt?.sessionVersion).toBe(current.receipt!.sessionVersion);
   expect(checked.pendingAck).toBe(false);
   expect(isDeepStrictEqual(checked.managed, current.managed)).toBe(true);
   const checkedCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
-  expect(checkedCookies.length === schoolCookies.length && schoolCookies.every(cookie =>
+  expect(checkedCookies.length === beforeNavigationCookies.length && beforeNavigationCookies.every(cookie =>
     checkedCookies.some(checkedCookie => isDeepStrictEqual(cookie, checkedCookie)))).toBe(true);
   await popup.getByRole('heading', { name: '已就绪', exact: true }).waitFor();
   expect(loads).toBe(2);
@@ -138,9 +137,6 @@ test('QUICKLOGIN-02 real binding/container cookies reach a school business page 
   await relay({ hold: false });
   await popupEnabled(popup, false);
   const remainingCookies = await popup.evaluate(() => chrome.cookies.getAll({ domain: 'sso.cqu.edu.cn' }));
-  for (const name of ['path_cookie', 'domain_cookie', 'SESSION']) {
-    expect(isDeepStrictEqual(remainingCookies.find(cookie => cookie.name === name),
-      schoolCookies.find(cookie => cookie.name === name))).toBe(true);
-  }
+  expect(remainingCookies.some(cookie => ['path_cookie', 'domain_cookie', 'SESSION'].includes(cookie.name))).toBe(false);
   expect(remainingCookies.some(cookie => cookie.name === 'SOURCEID_TGC')).toBe(false);
 });

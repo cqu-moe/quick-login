@@ -66,19 +66,19 @@ Chromium 桌面扩展 E2E 不代表手机真机、权限弹窗、完整后台生
 
 | 场景（学校用例按此契约归属） | 可信回归及真实断言 |
 | --- | --- |
-| `school.e2e.ts` 绑定→Cookie→业务→ACK | 学校轮换辅助 Cookie 的值、SameSite 与有效期后，下一轮同步仍沿用 receipt，关闭插件保留轮换 Cookie；实际域、hostOnly、path、session、SameSite、有效期及过滤结果；真实新登录和导出后，延迟真实 ACK 响应期间不得导航，随后学校业务标题与独立 Auth overview 的 receipt 一致 |
+| `school.e2e.ts` 绑定→Cookie→业务→ACK | 学校轮换辅助 Cookie 的值、SameSite 与有效期后，下一轮同步覆盖轮换值并取得新回执，关闭后清理云端副本；实际域、hostOnly、path、session、SameSite、有效期及过滤结果；真实新登录和导出后，延迟真实 ACK 响应期间不得导航，随后学校业务标题与独立 Auth overview 的 receipt 一致 |
 | revoked ticket | 外部学校撤销会话并以 HTTP 响应删除旧 TGC，扩展补回后再次被拒绝，自动申请一次新会话并进入业务页；不手动重试，不直接修改扩展恢复状态 |
-| foreign cookies | 原生 Cookie API 中 host/domain/path 三种同名外来 TGC；同步冲突及关闭后都保留外来值，不能取得本地成功回执 |
-| manual typing | 真实表单输入切换手动模式；迟到的真实容器登录不能导航或恢复 receipt，页面有手动/重试入口 |
+| foreign cookies | 原生 Cookie API 中 host/domain/path 三种同名外来 TGC；同步后只保留云端副本，关闭后清除该副本 |
+| manual typing | 输入期间显示关闭开关的提示，已开启的同步继续，取得回执后进入业务页 |
 | sync off / late export | 持有已由真实 Auth 生成的 export 响应；真实 popup 关闭意图先提交，释放后不写 Cookie、不发成功回执，服务端设备关闭 |
 | two documents | 两个真实标签等待同一新写入；每个文档恰好导航一次且 ACK 完成 |
 | document replacement | 等待时替换真实文档；让实际新登录/ACK 完成后，替换后的 URL 不变且无旧导航，不要求内部记录立即消失 |
 | expired export | CDP 在实际扩展即将检查真实 export 有效期时暂停，真实等待 31.5 秒再恢复；STALE_SNAPSHOT、无 TGC、本地/服务端无成功 receipt、真实 receipts 请求数不增加 |
-| repeated login form | 外部学校仍拒绝新会话；恰好一次导航后停止、明确手动/重试入口，跨后续轮询不重复刷新 |
+| repeated login form | 外部学校仍拒绝新会话；恰好一次导航后停止、提示关闭开关并提供重试入口，跨后续轮询不重复刷新 |
 | wrong generation receipt | 实际签发过的旧 receipt 在真实设备关闭增代后重放；真实 Auth 拒绝 STALE_SNAPSHOT，当前设备仍关闭，本地无 receipt |
 | interrupted Cookie write | 原生 Chrome API 已写 Cookie、journal 未完成时实际停止 service worker；重启后回滚半写入，无成功 ACK，然后新的真实同步和学校业务恢复 |
 
-既有 cookie-store/sync/school-recovery/content 单测保护纯逻辑、排序和更多小型输入组合；这些 E2E 独占真实 Chrome、容器、HTTP 和文档生命周期边界，不能被 fake Chrome/fetch 单测替代。没有为测试增加生产开关或成功状态注入。唯一生产修复位于 sync：辅助 Cookie 验证失败而 TGC 仍在时保留学校已经拒绝的版本；TGC 确实缺失时保留既有重写能力。相应真实学校回归在修复前失败，修复后通过；原缺失 TGC 单测继续保留。
+既有 cookie-store/sync/school-recovery/content 单测保护纯逻辑、排序和更多小型输入组合；这些 E2E 独占真实 Chrome、容器、HTTP 和文档生命周期边界，不能被 fake Chrome/fetch 单测替代。没有为测试增加生产开关或成功状态注入。主票确实缺失时允许补写一次，再次被拒绝则请求新会话。
 
 学校替身沿用固定 Auth 的真实 Container/Workflow 观察 wrapper 和 Dockerfile，增加私有外部学校 HTTP transport 及业务页。学校浏览器和扩展浏览器访问同一个设备学校会话注册表；不伪造 chrome.cookies、不 mock 内部 Auth、不 seed ready。准备仅包括合成邀请/验证账号、经实际强认证管理员 quota preview/apply 授予额度、经实际学校绑定入口完成前置绑定。准备会话不注入扩展，扩展仍走真实 OAuth。
 
@@ -108,7 +108,7 @@ Chromium 桌面扩展 E2E 不代表手机真机、权限弹窗、完整后台生
 | lost / expired grant | 删除实际 token 或负向过期真实 D1 grant；不 seed 授权；popup 明确重连，经真实官网 resume-ticket/OAuth 恢复原 deviceId/installationId，设备数不增 |
 | late refresh | 持有真实 Auth refresh 响应；关闭同步保留已轮换 refresh，显式新 OAuth 授权后旧响应不能覆盖新 token/epoch |
 | two installations / revoke | 两个独立 Chromium profile 各自完成 OAuth；实际设备页撤销一台；旧 resource 403 DEVICE_REVOKED / refresh 400 INVALID_GRANT，另一台仍能实际 refresh，网站会话可继续读 overview |
-| Cookie journal / alarm | 在真正写入 TGC 后、journal completed 持久化前暂停，校验真 journal 和真 Cookie；手动替换精确域元组，实际 kill/原生 alarm 后回滚不覆盖手动值、无虚假成功 receipt；公开切换动作后新同步及学校业务通过 |
+| Cookie journal / alarm | 在真正写入 TGC 后、journal completed 持久化前暂停，校验真 journal 和真 Cookie；手动替换精确域元组，实际 kill/原生 alarm 后回滚不覆盖手动值、无虚假成功 receipt；下一次启用状态下的同步自动覆盖本地值并进入学校业务页 |
 | pending ACK / alarm | 持有真实 ACK 响应，读到真实 pendingAck；停止 worker，由真实 alarm 恢复，重验证 Cookie 后补 ACK，同 exportId、无重复下载、独立网站回执和学校业务通过 |
 | owned Cookie revoke | ready 后手动替换一项；真实撤销仅移除仍归扩展所有的 Cookie/token/receipt，保留手动值 |
 | late ACK / report | 真实 ACK、reconcile 字节分别晚于关闭同步、新 OAuth 和设备退出，不能恢复旧 receipt/代际或覆盖手动 Cookie |

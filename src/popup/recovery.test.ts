@@ -23,13 +23,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each(["manual", "foreign"])("%s recovery keeps progress and a stop control during a slow request", async mode => {
+it("keeps a stop control during a slow automatic request", async () => {
   const remote = snapshot();
   remote.cloud = { ...remote.cloud, state: "logging_in", usableUntil: null };
   remote.capabilities = { ...remote.capabilities, canEnsure: false, canExport: false };
   await updateLocalState(state => ({ ...state, deviceId: "device-a", snapshot: remote, serverGeneration: 4,
     authorization: "authorized", observation: "fresh", enabledIntent: true,
-    manualOverride: mode === "manual", localWriteState: mode === "foreign" ? "foreign_session" : "idle" }));
+    localWriteState: "idle" }));
   const reconcile = vi.spyOn(api, "reconcile").mockResolvedValue({ centralUserId: "synthetic-user", snapshot: remote, receiptAck: null });
   await import("../popup/main");
   await vi.advanceTimersByTimeAsync(0);
@@ -40,7 +40,7 @@ it.each(["manual", "foreign"])("%s recovery keeps progress and a stop control du
     await gate;
     return { centralUserId: "synthetic-user", snapshot: remote, receiptAck: null };
   });
-  document.querySelector<HTMLButtonElement>("button")!.click();
+  void sync("popup");
   await vi.advanceTimersByTimeAsync(0);
   const during = {
     title: document.querySelector("h1")!.textContent,

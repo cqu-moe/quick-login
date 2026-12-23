@@ -2,9 +2,7 @@ import type { ContentAction, LoginRecoveryResult } from "../shared/messages";
 
 const BANNER_ID = "cqu-quicklogin-status";
 const actionsByButton = new WeakMap<HTMLButtonElement, ContentAction>();
-
 type ActionSpec = { type: ContentAction; label: string };
-type ProvidedAction = ActionSpec | null | undefined;
 
 export function renderStatusBanner(
   document: Document,
@@ -14,21 +12,12 @@ export function renderStatusBanner(
   const existing = document.getElementById(BANNER_ID);
   if (result.kind === "idle") { existing?.remove(); return; }
   const message = result.kind === "navigating" ? "正在恢复快捷登录，请稍候。" : result.message;
-  const primary: ProvidedAction = result.kind === "recovering" || result.kind === "manual_required"
-    ? result.action
-    : undefined;
-  const primarySpec = primary ?? { type: "ENTER_MANUAL" as ContentAction, label: "手动登录" };
-  const secondarySpec = secondaryAction(result, primary);
+  const action = result.kind === "navigating" ? null : result.action === undefined && result.kind === "attention"
+    ? { type: "RETRY_AUTOMATIC" as const, label: "重试快捷登录" } : result.action;
   if (existing) {
     const text = existing.querySelector("span")!;
     if (text.textContent !== message) text.textContent = message;
-    syncAction(existing.querySelector<HTMLButtonElement>("button:nth-child(1)")!, primarySpec);
-    const secondary = existing.querySelector<HTMLButtonElement>("button:nth-child(2)")!;
-    if (secondarySpec) syncAction(secondary, secondarySpec);
-    else { secondary.hidden = true; actionsByButton.delete(secondary); }
-    if (document.activeElement instanceof HTMLButtonElement && document.activeElement.hidden) {
-      existing.querySelector<HTMLButtonElement>("button:not([hidden])")?.focus({ preventScroll: true });
-    }
+    syncAction(existing, action, send);
     return;
   }
 
@@ -56,50 +45,41 @@ export function renderStatusBanner(
       #${BANNER_ID} button:active:not(:focus-visible) { transform: none; }
     }
   `;
-  banner.append(style, text);
-
-  const actions = document.createElement("div");
-  actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px";
-  const button = (spec: ActionSpec, hidden = false) => {
-    const control = document.createElement("button");
-    control.type = "button";
-    control.dataset.action = spec.type;
-    if (!hidden) actionsByButton.set(control, spec.type);
-    control.textContent = spec.label;
-    control.hidden = hidden;
-    control.style.cssText = [
-      "min-height:44px", "padding:8px 12px", "border:1px solid #b8bec6",
-      "border-radius:6px", "background:#f7f8f9", "color:#202326",
-      "font:600 14px/1 system-ui,sans-serif", "touch-action:manipulation", "cursor:pointer",
-    ].join(";");
-    control.addEventListener("click", event => {
-      const action = actionsByButton.get(control);
-      if (event.isTrusted && action) send(action);
-    });
-    return control;
-  };
-  actions.append(
-    button(primarySpec),
-    button(secondarySpec ?? { type: "RETRY_AUTOMATIC" as ContentAction, label: "重试快捷登录" }, !secondarySpec)
-  );
-  banner.append(actions);
+  const hint = document.createElement("div");
+  hint.textContent = "如需手动登录，请先关闭 QuickLogin 开关。";
+  banner.tabIndex = -1;
+  banner.append(style, text, hint);
+  syncAction(banner, action, send);
 
   // The school places hidden helper forms before the visible QR/password tabs.
   const anchor = document.querySelector("#normalLoginForm")?.closest("nz-tabset") ?? document.querySelector("form");
   anchor?.parentElement?.insertBefore(banner, anchor);
 }
 
-function secondaryAction(result: LoginRecoveryResult, primary: ProvidedAction): ActionSpec | undefined {
-  if (primary === null) return undefined;
-  if (primary?.type === "RETRY_AUTOMATIC") return undefined;
-  if (primary?.type === "ENTER_MANUAL") return { type: "RETRY_AUTOMATIC", label: "恢复快捷登录" };
-  if (primary) return { type: "ENTER_MANUAL", label: "手动登录" };
-  return result.kind === "manual_required" ? { type: "RETRY_AUTOMATIC", label: "重试快捷登录" } : undefined;
-}
-
-function syncAction(button: HTMLButtonElement, spec: ActionSpec): void {
-  actionsByButton.set(button, spec.type);
-  button.dataset.action = spec.type;
-  if (button.textContent !== spec.label) button.textContent = spec.label;
-  button.hidden = false;
+function syncAction(banner: HTMLElement, action: ActionSpec | null | undefined, send: (type: ContentAction) => void): void {
+  let button = banner.querySelector("button");
+  if (!action) {
+    if (button && button === document.activeElement) banner.focus({ preventScroll: true });
+    if (button) actionsByButton.delete(button);
+    button?.remove();
+    return;
+  }
+  if (!button || !actionsByButton.has(button)) {
+    button = document.createElement("button");
+    button.type = "button";
+    button.style.cssText = [
+      "display:block", "margin-top:10px", "min-height:44px", "padding:8px 12px",
+      "border:1px solid #b8bec6", "border-radius:6px", "background:#f7f8f9", "color:#202326",
+      "font:600 14px/1 system-ui,sans-serif", "touch-action:manipulation", "cursor:pointer",
+    ].join(";");
+    const control = button;
+    control.addEventListener("click", event => {
+      const type = actionsByButton.get(control);
+      if (event.isTrusted && type) send(type);
+    });
+    banner.append(button);
+  }
+  button.dataset.action = action.type;
+  if (button.textContent !== action.label) button.textContent = action.label;
+  actionsByButton.set(button, action.type);
 }

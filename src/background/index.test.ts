@@ -164,6 +164,7 @@ describe("background popup messages", () => {
       lastError: null,
       lastConfirmedAt: null,
       nextAttemptAt: null,
+      awaitingSchoolPage: false,
       recoveryFailed: false,
       connecting: false,
       pendingEnabled: undefined,
@@ -203,7 +204,7 @@ describe("background popup messages", () => {
     }, response);
 
     await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
-      kind: "manual_required",
+      kind: "attention",
       message: "需要更新插件，请更新后重试。",
       action: { type: "CHECK_EXTENSION_UPDATE", label: "检查更新" },
     }));
@@ -211,8 +212,8 @@ describe("background popup messages", () => {
   });
 
   it.each([
-    ["invalid local state", "暂时无法读取插件状态，可手动登录或重试。"],
-    ["unexpected failure", "暂时无法读取插件状态，可手动登录或重试。"],
+    ["invalid local state", "暂时无法读取插件状态，请重试。"],
+    ["unexpected failure", "暂时无法读取插件状态，请重试。"],
   ])("keeps content usable after %s", async (_label, message) => {
     const listener = await messageListener();
     await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
@@ -229,7 +230,7 @@ describe("background popup messages", () => {
     }, response);
 
     await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
-      kind: "manual_required",
+      kind: "attention",
       message,
       action: { type: "RETRY_AUTOMATIC", label: "重试快捷登录" },
     }));

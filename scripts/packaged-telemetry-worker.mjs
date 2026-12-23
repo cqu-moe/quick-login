@@ -15,8 +15,8 @@ export default {
     const popup = new URL(`chrome-extension://${fake.runtime.id}/popup.html`);
     globalThis.location = new URL(env.ENTRY, popup);
     await import("./dist/" + env.ENTRY);
-    const reply = await dispatchRuntimeMessage({ type: "SWITCH_TO_MANAGED" }, { id: fake.runtime.id, url: popup.href });
-    if (!reply?.ok) throw new Error("Packaged worker did not handle the popup action");
+    const reply = await dispatchRuntimeMessage({ type: "SET_ENABLED", enabled: false }, { id: fake.runtime.id, url: popup.href });
+    if (!reply?.accepted) throw new Error("Packaged worker did not handle the popup action");
 
     // The action reports telemetry asynchronously after reading the in-memory Chrome store.
     await Promise.race([firstRequest.promise, scheduler.wait(2000)]);

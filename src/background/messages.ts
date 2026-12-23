@@ -1,19 +1,14 @@
-import { isSchoolLoginUrl, SCHOOL_SSO_ORIGIN } from "../shared/school-login";
+import { isSchoolLoginUrl } from "../shared/school-login";
 import { requestConnection } from "./connection";
 import {
-  enterManualMode,
   retryAutomaticNow,
-  resumeAutomaticMode,
   setEnabled,
-  switchToManagedOnce,
-  prepareAutomaticMode,
   sync,
 } from "./sync";
-import { readLocalState } from "./storage";
-import { CONTENT_MESSAGE_TYPES, MANUAL_MODE, type BackgroundMessage, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
+import { readLocalState, updateLocalState } from "./storage";
+import { CONTENT_MESSAGE_TYPES, type BackgroundMessage, type ContentMessage, type ContentAction, type LoginRecoveryResult } from "../shared/messages";
 import { config } from "../shared/config";
 import { localReport } from "./local-report";
-import { hasManagedSwitch } from "./cookie-store";
 import { recordFailure } from "./sync";
 import { derivePopupView, type PopupInput } from "../shared/popup-view";
 import type { LocalState } from "../shared/contracts";
@@ -38,9 +33,9 @@ function popupInput(state: LocalState): PopupInput {
       authorization: state.authorization,
       observation: state.observation,
       protocolSupport: state.protocolSupport,
-      cookieState: hasManagedSwitch(state) ? "unknown" : report.cookieState,
       pendingAck: state.pendingAck,
     },
+    awaitingSchoolPage: !!state.loginRecovery?.appliedExportId && state.loginRecovery.pages.some(page => !page.navigated),
     recoveryFailed:state.schoolAccess === "login_form_seen" && (!state.loginRecovery || state.loginRecovery.failed),
     connecting:state.connectIntentId !== null,pendingEnabled:state.pendingCommand?.enabled,
     lastError:state.localError,lastConfirmedAt:state.lastConfirmedAt,nextAttemptAt:state.nextAttemptAt };
@@ -63,22 +58,15 @@ async function processContentMessage(
     await handleMessage(message as BackgroundMessage);
     return processContentMessage({type:"GET_UI_STATE"},sender);
   }
-  if (message.type === "ENTER_MANUAL") {
-    await enterManualMode();
-    return MANUAL_MODE;
-  }
   const page = {tabId:sender.tab.id,documentId:sender.documentId ?? null};
   if (message.type === "RETRY_AUTOMATIC") {
-    await prepareAutomaticMode();
+    await updateLocalState(state => ({ ...state, recovery: null, loginRecovery: null, nextAttemptAt: null }));
   }
   const isObservation = message.type === "LOGIN_FORM_VISIBLE" || message.type === "RETRY_AUTOMATIC";
   if (isObservation) await observeSchoolLogin(page);
   let after = await readLocalState();
-  if (after.manualOverride) {
-    return MANUAL_MODE;
-  }
   if (after.loginRecovery?.failed) {
-    return {kind:"manual_required",message:"快捷登录未成功，请在学校页面手动登录，或重试快捷登录。"};
+    return {kind:"attention",message:"学校仍要求登录，请重试快捷登录。"};
   }
   if ((!after.enabledIntent || !after.deviceId) && !["authorizing","reconnect_required","revoked"].includes(after.authorization)) return {kind:"idle"};
   if (await navigateRecoveredPage(page,sender.url)) {
@@ -90,16 +78,13 @@ async function processContentMessage(
   }
   after = await readLocalState();
   const view = derivePopupView(popupInput(after));
-  if (view.actions[0] === "switch_managed") {
-    return {kind:"manual_required",message:`${view.heading}。请点击浏览器工具栏中的 QuickLogin，在插件弹窗中确认切换。`,action:null};
-  }
-  const actionTypes:Record<Exclude<NonNullable<typeof view.actions[0]>,"switch_managed">,ContentAction>={
-    login:"LOGIN",open_settings:"OPEN_SETTINGS",resume:"RETRY_AUTOMATIC",
-    retry:"RETRY_AUTOMATIC",retry_local:"RETRY_AUTOMATIC",update:"CHECK_EXTENSION_UPDATE",fix_permissions:"OPEN_EXTENSION_SETTINGS",manual_login:"ENTER_MANUAL",
+  const actionTypes: Record<typeof view.actions[number], ContentAction> = {
+    login:"LOGIN",open_settings:"OPEN_SETTINGS",retry:"RETRY_AUTOMATIC",retry_local:"RETRY_AUTOMATIC",
+    update:"CHECK_EXTENSION_UPDATE",fix_permissions:"OPEN_EXTENSION_SETTINGS",
   };
   const action=view.actions[0];
-  return {kind:view.tone === "busy" ? "recovering" : "manual_required",message:[view.heading,view.description].filter(Boolean).join("。"),
-    action:action ? {type:actionTypes[action],label:action === "manual_login" ? "手动完成学校验证" : view.actionLabel!} : null};
+  return {kind:view.tone === "busy" ? "recovering" : "attention",message:[view.heading,view.description].filter(Boolean).join("。"),
+    action:action ? {type:actionTypes[action],label:view.actionLabel!} : null};
 }
 
 export function handleContentMessage(
@@ -165,11 +150,6 @@ export async function handleMessage(message: BackgroundMessage) {
         () => setEnabled(message.enabled),
         result => result === false
       );
-    case "ENTER_MANUAL": await enterManualMode(); return { ok: true };
-    case "RESUME": await tracked("resume", resumeAutomaticMode, result => result === false); return { ok: true };
-    case "SWITCH_TO_MANAGED":
-      await tracked("switch_managed", switchToManagedOnce, result => result === false);
-      return { ok: true };
     case "OPEN_SETTINGS": {
       const state = await readLocalState();
       const url = new URL("/settings/cqu", config.authOrigin);
@@ -190,24 +170,8 @@ export async function handleMessage(message: BackgroundMessage) {
       if (updateStatus === "manual_update") await chrome.tabs.create({url:`chrome://extensions/?id=${chrome.runtime.id}`});
       return { ok: true, updateStatus };
     }
-    case "OPEN_SCHOOL_MANUAL":
-      await enterManualMode();
-      await chrome.tabs.create({url:`${SCHOOL_SSO_ORIGIN}/login`}); return {ok:true};
-    case "SYNC": {
-      const startedAt = Date.now();
-      void retryAutomaticNow().then(started => {
-        if (!started) {
-          captureQuickloginOperation("sync", {
-            outcome: "success",
-            trigger: "user",
-            durationMs: durationFrom(startedAt),
-            noOp: true,
-          });
-        }
-      }).catch(recordFailure);
-      return { accepted: true };
-    }
-    case "CHECK_STATE": { void sync("popup").catch(recordFailure); return { accepted:true }; }
+    case "SYNC": void retryAutomaticNow().catch(recordFailure); return { accepted:true };
+    case "CHECK_STATE":
     case "RETRY_LOCAL": void sync("popup").catch(recordFailure); return { accepted: true };
     case "GET_UI_STATE": {
       const state = await readLocalState();

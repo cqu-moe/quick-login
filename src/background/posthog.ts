@@ -10,16 +10,13 @@ export type QuickLoginOperation =
   | "sync"
   | "cookie_apply"
   | "enable"
-  | "disable"
-  | "resume"
-  | "switch_managed";
+  | "disable";
 
 export type QuickLoginOutcome =
   | "success"
   | "failure"
   | "partial"
   | "canceled"
-  | "needs_input"
   | "unverified";
 
 export type QuickLoginTrigger = "user" | "automatic" | "scheduled" | "recovery";
